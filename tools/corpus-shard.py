@@ -26,6 +26,9 @@ import torch
 
 
 def split(manifest_path: str, shards: int, out_dir: str) -> int:
+    if shards < 1:
+        print(f"  --shards must be at least 1, got {shards}; nothing was written", file=sys.stderr)
+        return 1
     with open(manifest_path, encoding="utf-8") as fh:
         manifest = json.load(fh)
     clips = manifest["clips"]

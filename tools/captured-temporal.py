@@ -84,6 +84,27 @@ def gaussian(img: np.ndarray, sigma: float) -> np.ndarray:
     return cv2.GaussianBlur(img, (0, 0), sigmaX=sigma, sigmaY=sigma, borderType=cv2.BORDER_REPLICATE)
 
 
+def ratio(value: float, base: float) -> float | None:
+    """`value / base`, or None when the clip gives no base to divide by.
+
+    A static clip has a residual of exactly zero, so the ratio is undefined
+    rather than infinite or zero, and JSON has no NaN to record it with.
+    """
+    return value / base if base else None
+
+
+def spread(values: list[float | None]) -> dict[str, float | None]:
+    """Mean, min and max over the defined values; all None when there are none."""
+    defined = [v for v in values if v is not None]
+    if not defined:
+        return {"mean": None, "min": None, "max": None}
+    return {"mean": st.fmean(defined), "min": min(defined), "max": max(defined)}
+
+
+def shown(value: float | None) -> str:
+    return "not measured" if value is None else f"{value:.3f}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Temporal metrics on captured footage.")
     ap.add_argument("--model", required=True)
@@ -172,17 +193,18 @@ def main() -> int:
             continue
         entry = {m: {"mcResidual": st.fmean(residual[m])} for m in (*methods, *controls)}
         # How much of a residual gap is purchasable by blurring alone.
-        entry["blurControl0p5OverReference"] = (
-            entry["reference_blur0p5"]["mcResidual"] / entry["reference"]["mcResidual"]
+        entry["blurControl0p5OverReference"] = ratio(
+            entry["reference_blur0p5"]["mcResidual"], entry["reference"]["mcResidual"]
         )
-        entry["blurControl1p0OverReference"] = (
-            entry["reference_blur1p0"]["mcResidual"] / entry["reference"]["mcResidual"]
+        entry["blurControl1p0OverReference"] = ratio(
+            entry["reference_blur1p0"]["mcResidual"], entry["reference"]["mcResidual"]
         )
         for m in methods:
             if static_var[m]:
                 entry[m]["staticRegionVariance"] = st.fmean(static_var[m])
             if sharpness[m]:
                 entry[m]["sharpness"] = st.fmean(sharpness[m])
+        over_catmull = ratio(entry["neural"]["mcResidual"], entry["catmull_rom"]["mcResidual"])
         # Express both quantities as excess over Catmull-Rom, since the residual
         # ratio already is one. If a method's excess residual is simply
         # proportional to its excess sharpness, there is nothing left to call a
@@ -190,27 +212,37 @@ def main() -> int:
         cat_sharp = entry["catmull_rom"].get("sharpness")
         if cat_sharp:
             excess_sharp = (entry["neural"]["sharpness"] - cat_sharp) / cat_sharp
-            excess_resid = entry["neural"]["mcResidual"] / entry["catmull_rom"]["mcResidual"] - 1.0
+            excess_resid = None if over_catmull is None else over_catmull - 1.0
             entry["neuralExcessSharpnessOverCatmull"] = excess_sharp
             entry["neuralExcessResidualOverCatmull"] = excess_resid
             entry["excessResidualPerExcessSharpness"] = (
-                excess_resid / excess_sharp if abs(excess_sharp) > 1e-9 else float("nan")
+                excess_resid / excess_sharp
+                if excess_resid is not None and abs(excess_sharp) > 1e-9 else None
             )
-        entry["neuralOverCatmullResidual"] = entry["neural"]["mcResidual"] / entry["catmull_rom"]["mcResidual"]
-        entry["neuralOverReferenceResidual"] = entry["neural"]["mcResidual"] / entry["reference"]["mcResidual"]
-        entry["catmullOverReferenceResidual"] = entry["catmull_rom"]["mcResidual"] / entry["reference"]["mcResidual"]
+        entry["neuralOverCatmullResidual"] = over_catmull
+        entry["neuralOverReferenceResidual"] = ratio(
+            entry["neural"]["mcResidual"], entry["reference"]["mcResidual"]
+        )
+        entry["catmullOverReferenceResidual"] = ratio(
+            entry["catmull_rom"]["mcResidual"], entry["reference"]["mcResidual"]
+        )
         per_clip[cid] = entry
         print(
             f"  {cid[:38]:<38} residual ref {entry['reference']['mcResidual']:6.3f}  "
             f"catmull {entry['catmull_rom']['mcResidual']:6.3f}  neural {entry['neural']['mcResidual']:6.3f}  "
-            f"neural/catmull {entry['neuralOverCatmullResidual']:.3f}",
+            f"neural/catmull {shown(over_catmull)}",
             file=sys.stderr,
         )
 
-    ratios = [v["neuralOverCatmullResidual"] for v in per_clip.values()]
-    cat_ratio = [v["catmullOverReferenceResidual"] for v in per_clip.values()]
-    blur05 = [v["blurControl0p5OverReference"] for v in per_clip.values()]
-    blur10 = [v["blurControl1p0OverReference"] for v in per_clip.values()]
+    if not per_clip:
+        raise SystemExit(
+            f"no clip under {args.root!r} has two or more frames decoded for "
+            f"--condition {args.condition!r}; nothing was measured"
+        )
+
+    clips = list(per_clip.values())
+    ratios = [v["neuralOverCatmullResidual"] for v in clips if v["neuralOverCatmullResidual"] is not None]
+    over_catmull_spread = spread(ratios)
     report = {
         "schema": "aethervsr.captured-temporal/1",
         "model": os.path.basename(args.model),
@@ -235,20 +267,20 @@ def main() -> int:
         "perClip": per_clip,
         "aggregate": {
             "neuralOverCatmullResidual": {
-                "mean": st.fmean(ratios), "median": st.median(ratios),
-                "min": min(ratios), "max": max(ratios),
+                "mean": over_catmull_spread["mean"], "median": st.median(ratios) if ratios else None,
+                "min": over_catmull_spread["min"], "max": over_catmull_spread["max"],
                 "clipsWorseThanCatmull": sum(1 for r in ratios if r > 1.0), "clips": len(ratios),
+                "clipsWithoutRatio": len(clips) - len(ratios),
             },
-            "catmullOverReferenceResidual": {"mean": st.fmean(cat_ratio)},
-            "blurControl0p5OverReference": {"mean": st.fmean(blur05), "min": min(blur05), "max": max(blur05)},
-            "blurControl1p0OverReference": {"mean": st.fmean(blur10), "min": min(blur10), "max": max(blur10)},
-            "neuralSharpness": {"mean": st.fmean(v["neural"]["sharpness"] for v in per_clip.values())},
-            "catmullSharpness": {"mean": st.fmean(v["catmull_rom"]["sharpness"] for v in per_clip.values())},
+            "catmullOverReferenceResidual": {
+                "mean": spread([v["catmullOverReferenceResidual"] for v in clips])["mean"],
+            },
+            "blurControl0p5OverReference": spread([v["blurControl0p5OverReference"] for v in clips]),
+            "blurControl1p0OverReference": spread([v["blurControl1p0OverReference"] for v in clips]),
+            "neuralSharpness": {"mean": st.fmean(v["neural"]["sharpness"] for v in clips)},
+            "catmullSharpness": {"mean": st.fmean(v["catmull_rom"]["sharpness"] for v in clips)},
             "excessResidualPerExcessSharpness": {
-                "mean": st.fmean(
-                    v["excessResidualPerExcessSharpness"] for v in per_clip.values()
-                    if v.get("excessResidualPerExcessSharpness") == v.get("excessResidualPerExcessSharpness")
-                ),
+                "mean": spread([v.get("excessResidualPerExcessSharpness") for v in clips])["mean"],
                 "note": (
                     "Excess motion-compensated residual divided by excess output sharpness, both "
                     "relative to Catmull-Rom. Two models landing on the same value means their "
@@ -260,8 +292,8 @@ def main() -> int:
     }
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=1)
-    print(f"\nneural/catmull residual ratio: mean {st.fmean(ratios):.3f}, "
+        json.dump(report, fh, indent=1, allow_nan=False)
+    print(f"\nneural/catmull residual ratio: mean {shown(over_catmull_spread['mean'])}, "
           f"worse on {report['aggregate']['neuralOverCatmullResidual']['clipsWorseThanCatmull']}/{len(ratios)} clips",
           file=sys.stderr)
     print(f"wrote {args.out}", file=sys.stderr)
