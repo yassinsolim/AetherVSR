@@ -14,22 +14,22 @@ final class VideoSourceTests: XCTestCase {
     @MainActor func testCommittedClipsSeekToAFrameWithinTolerance() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        for (name, lastFrame) in [("720p30", 5.9452), ("720p60", 3.97997)] {
+        for name in ["720p30", "720p60"] {
             let asset = AVURLAsset(url: root.appendingPathComponent("public/media/aethervsr-testclip-\(name)-h264.mp4"))
             let tracks = try await asset.loadTracks(withMediaType: .video)
             let track = try XCTUnwrap(tracks.first)
             let fps = Double(try await track.load(.nominalFrameRate))
-            let assetDuration = try await asset.load(.duration), range = try await track.load(.timeRange)
+            let assetDuration = try await asset.load(.duration).seconds
             let duration = try await VideoSource.playableDuration(asset: asset, track: track, fps: fps)
             func shown(at seconds: Double) throws -> Double {
                 let time = CMTime(seconds: seconds, preferredTimescale: 60000)
                 return try XCTUnwrap(track.makeSampleCursor(presentationTimeStamp: time)).presentationTimeStamp.seconds
             }
-            let target = duration - 0.1, frame = try shown(at: target)
-            print("\(name): fps \(fps), asset \(assetDuration.seconds), track end \(range.end.seconds), last sample \(try shown(at: assetDuration.seconds)), "
-                + "duration \(duration), target \(target), frame \(frame), unclamped \(assetDuration.seconds - 0.1) -> \(try shown(at: assetDuration.seconds - 0.1))")
-            XCTAssertGreaterThan(duration, lastFrame, name)
-            XCTAssertLessThanOrEqual(abs(frame - target), 2 / fps, name)
+            let target = duration - 0.1
+            XCTAssertGreaterThan(duration, try shown(at: assetDuration), name)
+            XCTAssertLessThanOrEqual(abs(try shown(at: target) - target), 2 / fps, name)
+            let unbounded = assetDuration - 0.1
+            XCTAssertGreaterThan(unbounded - (try shown(at: unbounded)), 2 / fps, "\(name) no longer shows why the duration is bounded")
         }
     }
 }
