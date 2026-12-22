@@ -68,10 +68,11 @@ function check(source: string) {
       warmBaseline:(...args)=>warm.baseline(...args),warmNeural:(...args)=>warm.neural(...args),
       watchDeviceFailures(device,callback){watchers.set(device,callback);return ()=>watchers.delete(device)}};
     const makeGpu=(timestampQuery=true)=>{
-      const device={destroyed:0,destroy(){this.destroyed++;devices.delete(this)}};devices.add(device);
+      const device={features:new Set(['shader-f16']),limits:{maxTextureDimension2D:8192,maxStorageBufferBindingSize:134217728,maxBufferSize:268435456},
+        destroyed:0,destroy(){this.destroyed++;devices.delete(this)}};devices.add(device);
       return {device,capabilities:{timestampQuery,externalTexture:true,preferredCanvasFormat:'bgra8unorm',maxTextureDimension2D:8192,reportedLimits:{}},adapterReport:{fallbackAdapter:false}};
     };
-    const model=Object.freeze({identity:'immutable production'});
+    const model=Object.freeze({identity:'immutable production',features:16});
     const document=new Target();document.visibilityState='visible';
     const context={platform,document,queueMicrotask,performance:{now:()=>now},
       setInterval:callback=>{intervals.add(callback);return callback},clearInterval:callback=>intervals.delete(callback),
@@ -90,7 +91,7 @@ function check(source: string) {
     }
     const video=new Video(),canvas={hidden:false,width:0,height:0};
     const {DesktopSession}=context.DesktopBundle;
-    const metadata=()=>{video.readyState=2;video.duration=100;video.videoWidth=1280;video.videoHeight=720;video.dispatchEvent(new Event('loadedmetadata'))};
+    const metadata=(width=1280,height=720)=>{video.readyState=2;video.duration=100;video.videoWidth=width;video.videoHeight=height;video.dispatchEvent(new Event('loadedmetadata'))};
     const finishSetup=async(session,playing,timestampQuery=true)=>{
       await flush();const gpu=makeGpu(timestampQuery);requests.at(-1).resolve(gpu);await flush();
       modelRequests.at(-1).resolve(model);await playing;return gpu;
@@ -141,6 +142,33 @@ describe('DesktopSession shader warm-up', () => {
     old.resolve();await flush();for(let index=0;index<100;index++)pipelines.at(-1).frame();
     assert.equal(session.runtime.snapshot().actualTier,'baseline');assert.equal(neuralStages.length,0);
     session.destroy();assertReleased();
+  `));
+});
+
+describe('DesktopSession source limits', () => {
+  it('keeps the baseline when the neural buffers do not fit the source', () => check(`
+    let warmed=0;warm.neural=()=>{warmed++;return Promise.resolve()};
+    const session=new DesktopSession(video,canvas);session.load({name:'4k.mp4'});metadata(3840,2160);
+    await finishSetup(session,session.play());await flush();session.setMode('neural');
+    for(let index=0;index<100;index++)pipelines[0].frame();
+    assert.equal(session.runtime.snapshot().actualTier,'baseline');assert.equal(canvas.hidden,false);assert.equal(warmed,0);
+    assert.equal(session.snapshot().error,null);assert.match(session.snapshot().neuralIssue,/3840x2160 needs 254 MiB/);
+    session.destroy();assertReleased();
+  `));
+
+  it('plays the original when the 2x output exceeds the texture limit', () => check(`
+    const session=new DesktopSession(video,canvas);session.load({name:'5k.mp4'});metadata(5120,2880);
+    const playing=session.play();await flush();requests[0].resolve(makeGpu());await playing;
+    assert.equal(video.paused,false);assert.equal(canvas.hidden,true);assert.equal(pipelines.length,0);assert.equal(devices.size,0);
+    assert.equal(session.snapshot().state,'unavailable');assert.match(session.snapshot().error,/5120x2880 exceeds the 8192 px/);
+    session.pause();await session.play();assert.equal(acquisitions,1);session.destroy();assertReleased();
+  `));
+
+  it('waits for the video dimensions before acquiring a GPU', () => check(`
+    const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});await session.play();
+    assert.equal(video.paused,false);assert.equal(acquisitions,0);
+    metadata();video.dispatchEvent(new Event('playing'));assert.equal(acquisitions,1);
+    await finishSetup(session,session.play());assert.equal(pipelines.length,1);session.destroy();assertReleased();
   `));
 });
 
@@ -201,7 +229,7 @@ describe('DesktopSession local media ownership', () => {
   `));
 
   it('releases a device acquired after destruction', () => check(`
-    const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});
+    const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});metadata();
     const playing=session.play();await flush();session.destroy();const late=makeGpu();requests[0].resolve(late);await playing;
     assert.equal(late.device.destroyed,1);assert.equal(pipelines.length,0);assert.equal(modelRequests.length,0);
     assert.equal(session.snapshot().pending,false);assertReleased();

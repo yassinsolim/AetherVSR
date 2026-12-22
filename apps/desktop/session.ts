@@ -7,6 +7,7 @@ import type { RuntimeMode } from '../../src/core/upscale/runtime-controller.js';
 import type { FrameTick, Upscaler } from '../../src/core/types.js';
 import { RuntimeDriver } from '../../src/runtime.js';
 import { warmBaseline, warmNeural } from './gpu-warmup.js';
+import { neuralLimit, outputLimit } from './source-limits.js';
 
 export type DesktopState = 'empty' | 'ready' | 'playing' | 'paused' | 'unavailable' | 'error' | 'disposed';
 export type DesktopSnapshot = ReturnType<DesktopSession['snapshot']>;
@@ -184,7 +185,9 @@ export class DesktopSession {
   get gpu(): GpuContext | null { return this.gpuContext; }
 
   private ensureGpu(): Promise<void> {
-    if (this.state === 'disposed' || this.url === null || this.enhancementFailed || this.driver !== null) {
+    // Without dimensions there is nothing to size or upscale; 'playing' calls this again once they are known.
+    if (this.state === 'disposed' || this.url === null || this.enhancementFailed || this.driver !== null
+      || this.video.videoWidth === 0) {
       return Promise.resolve();
     }
     if (this.setup !== null) return this.setup.promise;
@@ -202,6 +205,9 @@ export class DesktopSession {
       if (!current()) { this.cleanup(() => gpu.device.destroy()); return; }
       this.gpuContext = gpu;
       this.capabilities = gpu.capabilities;
+      const source = { width: this.video.videoWidth, height: this.video.videoHeight };
+      const tooLarge = outputLimit(source, gpu.device.limits);
+      if (tooLarge !== null) { this.failEnhancement(tooLarge); return; }
       this.unwatch = watchDeviceFailures(gpu.device, message => {
         if (this.current(operation.generation) && this.gpuContext === gpu) this.failEnhancement(message);
       });
@@ -237,6 +243,8 @@ export class DesktopSession {
       };
       this.hide();
       if (this.currentRuntime(driver, operation.generation)) driver.syncActive();
+      this.neuralIssue = neuralLimit(source, model.features, gpu.device.features.has('shader-f16'), gpu.device.limits);
+      if (this.neuralIssue !== null) return;
       void warmNeural(gpu.device, format, model.features).then(() => {
         if (this.currentRuntime(driver, operation.generation)) driver.setNeuralFactory(() => new NeuralUpscaler(model));
       }).catch((error: unknown) => {
