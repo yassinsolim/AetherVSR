@@ -6,6 +6,7 @@ import { loadModel } from '../../src/core/neural/model.js';
 import type { RuntimeMode } from '../../src/core/upscale/runtime-controller.js';
 import type { FrameTick, Upscaler } from '../../src/core/types.js';
 import { RuntimeDriver } from '../../src/runtime.js';
+import { warmBaseline, warmNeural } from './gpu-warmup.js';
 
 export type DesktopState = 'empty' | 'ready' | 'playing' | 'paused' | 'unavailable' | 'error' | 'disposed';
 export type DesktopSnapshot = ReturnType<DesktopSession['snapshot']>;
@@ -36,6 +37,7 @@ export class DesktopSession {
   private enhancementFailed = false;
   private error: string | null = null;
   private observerError: string | null = null;
+  private neuralIssue: string | null = null;
   private notificationPending = false;
   private gpuContext: GpuContext | null = null;
   private capabilities: GpuContext['capabilities'] | null = null;
@@ -203,7 +205,12 @@ export class DesktopSession {
       this.unwatch = watchDeviceFailures(gpu.device, message => {
         if (this.current(operation.generation) && this.gpuContext === gpu) this.failEnhancement(message);
       });
-      const model = await loadModel('aethervsr://app/models/production.json');
+      const sourceKind = gpu.capabilities.externalTexture && !this.options.forceCopy ? 'external' : 'sampled';
+      const format = gpu.capabilities.preferredCanvasFormat;
+      // A failed warm-up is not reported here: configure() creates the same
+      // pipeline and raises the device error that the watcher handles.
+      const [model] = await Promise.all([loadModel('aethervsr://app/models/production.json'),
+        warmBaseline(gpu.device, sourceKind, format).catch(() => undefined)]);
       if (!current()) return;
       const upscaler = new BaselineScaler('catmull-rom');
       const pipelineOptions = { forceCopyImport: this.options.forceCopy ?? false };
@@ -229,8 +236,14 @@ export class DesktopSession {
         this.notifySoon();
       };
       this.hide();
-      driver.setNeuralFactory(() => new NeuralUpscaler(model));
       if (this.currentRuntime(driver, operation.generation)) driver.syncActive();
+      void warmNeural(gpu.device, format, model.features).then(() => {
+        if (this.currentRuntime(driver, operation.generation)) driver.setNeuralFactory(() => new NeuralUpscaler(model));
+      }).catch((error: unknown) => {
+        if (!this.currentRuntime(driver, operation.generation)) return;
+        this.neuralIssue = String(error);
+        this.notify();
+      });
     } catch (error) {
       if (current()) this.failEnhancement(String(error));
     } finally {
@@ -289,6 +302,7 @@ export class DesktopSession {
 
   private releaseEnhancement(): void {
     this.setup = null;
+    this.neuralIssue = null;
     const driver = this.driver, pipeline = this.pipeline, gpu = this.gpuContext, unwatch = this.unwatch;
     this.driver = null;
     this.pipeline = null;
@@ -337,6 +351,7 @@ export class DesktopSession {
       mode: this.mode,
       ready: this.ready,
       error: this.error ?? this.video.error?.message ?? null,
+      neuralIssue: this.neuralIssue,
       video: { time: this.video.currentTime, duration: Number.isFinite(this.video.duration) ? this.video.duration : null,
         width: this.video.videoWidth, height: this.video.videoHeight, paused: this.video.paused,
         muted: this.video.muted, volume: this.video.volume, rate: this.video.playbackRate,

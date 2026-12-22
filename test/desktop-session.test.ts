@@ -8,10 +8,10 @@ function check(source: string) {
     import {runInNewContext} from 'node:vm';
     const compiled = await build({entryPoints:['apps/desktop/session.ts'], bundle:true,
       write:false, format:'iife', globalName:'DesktopBundle', plugins:[{name:'platform', setup(build) {
-        build.onResolve({filter:/core\\/(gpu\\/device|pipeline|upscale\\/(baseline-scaler|neural-upscaler)|neural\\/model)\\.js$/},
+        build.onResolve({filter:/(core\\/(gpu\\/device|pipeline|upscale\\/(baseline-scaler|neural-upscaler)|neural\\/model)|\\/gpu-warmup)\\.js$/},
           args => ({path:args.path, namespace:'platform'}));
         build.onLoad({filter:/.*/,namespace:'platform'}, () => ({contents:
-          'export const {acquireGpu,watchDeviceFailures,VideoPipeline,BaselineScaler,NeuralUpscaler,NEURAL_OPTIONAL_FEATURES,loadModel}=globalThis.platform;'}));
+          'export const {acquireGpu,watchDeviceFailures,VideoPipeline,BaselineScaler,NeuralUpscaler,NEURAL_OPTIONAL_FEATURES,loadModel,warmBaseline,warmNeural}=globalThis.platform;'}));
       }}]});
     const events=[], urls=new Set(), intervals=new Set(), devices=new Set(), watchers=new Map();
     const requests=[], modelRequests=[], pipelines=[], neuralStages=[];
@@ -61,9 +61,11 @@ function check(source: string) {
       }
       destroy(){this.stop();this.destroyed++;this.currentUpscaler.destroy();if(this.throwDestroy)throw Error('pipeline cleanup failed')}
     }
+    const warm={baseline:()=>Promise.resolve(),neural:()=>Promise.resolve()};
     const platform={VideoPipeline,BaselineScaler,NeuralUpscaler,NEURAL_OPTIONAL_FEATURES:['shader-f16'],
       acquireGpu(options){acquisitions++;const request=deferred();requests.push({...request,options});return request.promise},
       loadModel(url){const request=deferred();modelRequests.push({...request,url});return request.promise},
+      warmBaseline:(...args)=>warm.baseline(...args),warmNeural:(...args)=>warm.neural(...args),
       watchDeviceFailures(device,callback){watchers.set(device,callback);return ()=>watchers.delete(device)}};
     const makeGpu=(timestampQuery=true)=>{
       const device={destroyed:0,destroy(){this.destroyed++;devices.delete(this)}};devices.add(device);
@@ -104,6 +106,43 @@ function check(source: string) {
   `], { cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 60000 });
   expect(result.trim()).toBe('checked');
 }
+
+describe('DesktopSession shader warm-up', () => {
+  it('starts enhancement only after the baseline is compiled and neural only after its own warm-up', () => check(`
+    const baseline=deferred(),neural=deferred();const warmed=[];
+    warm.baseline=(device,kind,format)=>{warmed.push(['baseline',kind,format]);return baseline.promise};
+    warm.neural=(device,format,channels)=>{warmed.push(['neural',format,channels]);return neural.promise};
+    const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});metadata();
+    const playing=session.play();await flush();requests[0].resolve(makeGpu());await flush();
+    modelRequests[0].resolve({features:16});await flush();
+    assert.equal(video.paused,false);assert.equal(pipelines.length,0);assert.equal(session.snapshot().pending,true);
+    baseline.resolve();await playing;assert.equal(pipelines.length,1);
+    for(let index=0;index<100;index++)pipelines[0].frame();
+    assert.equal(session.runtime.snapshot().actualTier,'baseline');assert.equal(neuralStages.length,0);
+    neural.resolve();await flush();for(let index=0;index<100;index++)pipelines[0].frame();
+    assert.equal(session.runtime.snapshot().actualTier,'neural');
+    assert.deepEqual(warmed,[['baseline','external','bgra8unorm'],['neural','bgra8unorm',16]]);
+    session.destroy();assertReleased();
+  `));
+
+  it('keeps the baseline and reports why when neural shaders do not compile', () => check(`
+    warm.baseline=()=>Promise.reject(Error('configure reports this'));
+    warm.neural=()=>Promise.reject(Error('neural compile failed'));
+    const {session,pipeline}=await started();await flush();for(let index=0;index<100;index++)pipeline.frame();
+    assert.equal(session.runtime.snapshot().actualTier,'baseline');assert.equal(session.snapshot().error,null);
+    assert.match(session.snapshot().neuralIssue,/neural compile failed/);
+    session.load({name:'next.mp4'});assert.equal(session.snapshot().neuralIssue,null);session.destroy();assertReleased();
+  `));
+
+  it('drops a neural warm-up that finishes after its runtime was replaced', () => check(`
+    const old=deferred();warm.neural=()=>old.promise;
+    const {session}=await started();warm.neural=()=>new Promise(()=>{});
+    session.load({name:'next.mp4'});metadata();await finishSetup(session,session.play());
+    old.resolve();await flush();for(let index=0;index<100;index++)pipelines.at(-1).frame();
+    assert.equal(session.runtime.snapshot().actualTier,'baseline');assert.equal(neuralStages.length,0);
+    session.destroy();assertReleased();
+  `));
+});
 
 describe('DesktopSession local media ownership', () => {
   it('selects metadata without autoplay or GPU acquisition and releases replaced URLs', () => check(`
