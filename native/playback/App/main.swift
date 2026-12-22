@@ -87,7 +87,7 @@ import UniformTypeIdentifiers
                     self.diagnosticFailure = "Diagnostic deadline"; Task { @MainActor in await self.finish() }
                 }
             }
-        } catch { FileHandle.standardError.write(Data("\(error)\n".utf8)); NSApp.terminate(nil) }
+        } catch { FileHandle.standardError.write(Data("\(error)\n".utf8)); exit(1) }
     }
 
     func button(_ symbol: String, _ title: String, _ action: Selector) -> NSButton {
@@ -241,7 +241,8 @@ import UniformTypeIdentifiers
         }
     }
     @objc func playPause() { controller.playbackIntended ? controller.pause() : controller.play() }
-    @objc func seekChanged() { Task { await controller.seek(timeline.doubleValue) } }
+    // Read the slider now: a status update before the task runs puts it back to the playing position.
+    @objc func seekChanged() { let target = timeline.doubleValue; Task { await controller.seek(target) } }
     @objc func toggleMute() { controller.source.player.isMuted.toggle() }
     @objc func volumeChanged(_ sender: NSSlider) { controller.source.player.volume = Float(sender.doubleValue) }
     @objc func modeChanged(_ sender: NSSegmentedControl) { controller.setNeural(sender.selectedSegment == 1) }
@@ -255,17 +256,22 @@ import UniformTypeIdentifiers
         guard !closing else { return }; closing = true
         let waiting = waiters; waiters.removeAll(); waiting.values.forEach { $0.1.resume(throwing: CancellationError()) }
         await controller.dispose()
+        var succeeded = true
         if let output = diagnosticOutput {
             let expectedFault = diagnosticMode == "lifecycle" && controller.error == "diagnostic-software-boundary" && measurementFinished
             let result: [String: Any] = ["schema": "aethervsr.m13.phase2-observation/1", "mode": diagnosticMode, "presented": controller.presented, "completed": controller.completed,
                 "submitted": controller.submitted, "acquired": controller.acquired, "error": controller.error as Any? ?? NSNull(), "cleanup": controller.resources(),
                 "diagnosticFailure": diagnosticFailure as Any? ?? NSNull(), "checks": checks, "measurementFinished": measurementFinished,
                 "outcome": (controller.error == nil || expectedFault) && diagnosticFailure == nil && measurementFinished && controller.presented > 0 ? "PASS" : "FAIL"]
-            if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
-                try? data.write(to: output.appendingPathComponent("result.json"), options: .withoutOverwriting); print(String(decoding: data, as: UTF8.self))
-            }
+            do {
+                let data = try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
+                print(String(decoding: data, as: UTF8.self))
+                try data.write(to: output.appendingPathComponent("result.json"), options: .withoutOverwriting)
+                succeeded = result["outcome"] as? String == "PASS"
+            } catch { FileHandle.standardError.write(Data("Result write failed: \(error)\n".utf8)); succeeded = false }
             try? log?.close(); log = nil
         }
+        if !succeeded { exit(1) }
         NSApp.terminate(nil)
     }
 }
