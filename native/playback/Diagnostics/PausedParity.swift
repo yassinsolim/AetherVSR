@@ -12,14 +12,16 @@ public enum PausedParity {
         let color = try VideoColor(frame.pixelBuffer), extent = try Extent(width: color.width, height: color.height)
         let referenceInput = reference(frame.pixelBuffer, color: color)
         var planes: [[String: Any]] = []
-        CVPixelBufferLockBaseAddress(frame.pixelBuffer, .readOnly)
-        for index in 0..<CVPixelBufferGetPlaneCount(frame.pixelBuffer) {
-            let stride = CVPixelBufferGetBytesPerRowOfPlane(frame.pixelBuffer, index), height = CVPixelBufferGetHeightOfPlane(frame.pixelBuffer, index)
-            let data = Data(bytes: CVPixelBufferGetBaseAddressOfPlane(frame.pixelBuffer, index)!, count: stride * height)
-            let name = "plane-\(index).bin"; try data.write(to: directory.appendingPathComponent(name), options: .withoutOverwriting)
-            planes.append(["file": name, "sha256": sha256(data), "bytes": data.count, "stride": stride, "height": height])
+        do {
+            CVPixelBufferLockBaseAddress(frame.pixelBuffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(frame.pixelBuffer, .readOnly) }
+            for index in 0..<CVPixelBufferGetPlaneCount(frame.pixelBuffer) {
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(frame.pixelBuffer, index), height = CVPixelBufferGetHeightOfPlane(frame.pixelBuffer, index)
+                let data = Data(bytes: CVPixelBufferGetBaseAddressOfPlane(frame.pixelBuffer, index)!, count: stride * height)
+                let name = "plane-\(index).bin"; try data.write(to: directory.appendingPathComponent(name), options: .withoutOverwriting)
+                planes.append(["file": name, "sha256": sha256(data), "bytes": data.count, "stride": stride, "height": height])
+            }
         }
-        CVPixelBufferUnlockBaseAddress(frame.pixelBuffer, .readOnly)
         var runs: [[String: Any]] = []
         func artifact(_ name: String, _ values: [Float]) throws -> [String: Any] {
             let data = values.map { $0.bitPattern.littleEndian }.withUnsafeBytes { Data($0) }
