@@ -229,6 +229,13 @@ describe('native browser delivery floor accounting', () => {
     const summary=validateNative(raw,1000);assert.equal(summary.nativeCombinedPercent,null);assert.equal(summary.callbacks,null);
     assert.equal(summary.qualityDrops,1);assert.equal(summary.qualityTotal,60);
   `));
+  it('reports an unmeasured runtime/native difference as null, not as the runtime total', () => check(fixture + `
+    raw.native.mode='none';raw.native.rows=[];
+    for(const boundary of[raw.native.opening,raw.native.closing]){boundary.callbacks=null;boundary.presented=null;boundary.gaps=null;}
+    raw.runtime={overflow:false,opening:{attempts:0,runtime:{session:{framesRendered:0,framesPresented:0,framesSkipped:0}}},
+      closing:{attempts:2,runtime:{session:{framesRendered:2,framesPresented:4,framesSkipped:2}}},frames:[]};
+    assert.deepEqual(summarizeNative(raw).runtimeNativeAlignment,{presented:null,skipped:null,submittedMinusCallbacks:null});
+  `));
   it('leaves infrastructure-only runtime slice rates unavailable instead of inventing zero submissions', () => check(fixture + `
     raw.native.closing.at=600000;
     raw.runtime={opening:{runtime:null,attempts:null},closing:{runtime:null,attempts:null},frames:[]};

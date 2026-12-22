@@ -137,6 +137,7 @@ export function installRuntimeCounters() {
 
 const ratio = (numerator, denominator) => Number.isFinite(numerator) && numerator !== null && Number.isFinite(denominator) && denominator > 0 ? 100 * numerator / denominator : null;
 const session = boundary => boundary?.runtime?.session;
+const difference = (left, right) => left !== null && right !== null ? left - right : null;
 
 export function summarizeNative(raw) {
   const data = raw.native, durationMs = data.closing.at - data.opening.at;
@@ -172,7 +173,7 @@ export function summarizeNative(raw) {
     submitted, runtimePresented, runtimeSkipped, renderedFps: rate(submitted), runtimePresentedFps: rate(runtimePresented),
     attempts, submissionDeficit: attempts !== null && submitted !== null ? attempts - submitted : null,
     callbackBoundaryResidual: presented !== null && callbacks !== null && gaps !== null ? presented - callbacks - gaps : null,
-    runtimeNativeAlignment: runtimePresented !== null ? { presented: runtimePresented - presented, skipped: runtimeSkipped - gaps, submittedMinusCallbacks: submitted - callbacks } : null,
+    runtimeNativeAlignment: runtimePresented !== null ? { presented: difference(runtimePresented, presented), skipped: difference(runtimeSkipped, gaps), submittedMinusCallbacks: difference(submitted, callbacks) } : null,
     callbackIntervalsMs: distribution(data.rows.slice(1).map((row, index) => row[0] - data.rows[index][0])),
     latencyMs: distribution(data.rows.map(row => row[0] - row[3])), rafIntervalsMs: distribution(data.raf?.map(row => row[2]) ?? []),
     first120: data.mode !== 'none' && durationMs >= 240000 ? window(data.opening.at, data.opening.at + 120000) : null,
