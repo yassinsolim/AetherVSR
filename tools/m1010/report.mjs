@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ROOT, sha256 } from '../m10-fixtures.mjs';
 
 const rawRoot = join(ROOT, '.cache/m1010');
@@ -11,8 +12,8 @@ const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key]
 
 export function fileEvidence(path, expected) {
   const absolute = realpathSync(path);
-  assert(absolute.startsWith(`${rawRoot}/`), 'Evidence outside ignored study storage');
-  const bytes = readFileSync(absolute), reference = { path: relative(ROOT, absolute), bytes: bytes.length, sha256: sha256(bytes) };
+  assert(absolute.startsWith(rawRoot + sep), 'Evidence outside ignored study storage');
+  const bytes = readFileSync(absolute), reference = { path: relative(ROOT, absolute).split(sep).join('/'), bytes: bytes.length, sha256: sha256(bytes) };
   if (expected) { assert.equal(reference.bytes, expected.bytes, 'Evidence byte count changed'); assert.equal(reference.sha256, expected.sha256, 'Evidence hash changed'); }
   return reference;
 }
@@ -122,7 +123,7 @@ export function createEvidenceIndex() {
     legacy, studies };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === new URL(import.meta.url).pathname) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const output = resolve(ROOT, process.argv.slice(2).find(value => value !== '--check') ?? 'results/m10.10-product.json');
   assert(dirname(output) === join(ROOT, 'results'), 'Only compact results output is permitted');
   const text = `${JSON.stringify(createEvidenceIndex(), null, 2)}\n`;

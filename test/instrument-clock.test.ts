@@ -5,6 +5,7 @@ const check = (body: string, host = false, control = false) => execFileSync(proc
   import assert from 'node:assert/strict';
   import {build} from 'esbuild';
   import {createContext,Script} from 'node:vm';
+  import {basename} from 'node:path';
   const compiled=await build({entryPoints:['tools/m1010r/render-recorder.ts'],bundle:true,write:false,format:'iife'});
   function fixture(targetEndFrame,{initialFrame=0,rate=48000,holdMessages=false,sample=()=>.125}={}){
     let Recorder,hostMilliseconds=0;const messages=[],delivered=[],pending=[];
@@ -216,7 +217,7 @@ const integration = (body: string) => check(`
     const bundled=await build({entryPoints:['tools/m1010r/calibration.ts'],bundle:true,write:false,format:'iife',
       define:{__M1010RI__:'true'},plugins:[{name:'ri-integration',setup(plugin){
         plugin.onResolve({filter:/./},args=>{const names=mappings[args.path.split('/').at(-1)];
-          if(names&&args.importer.endsWith('/calibration.ts'))return {path:names.join(','),namespace:'ri-mock'};});
+          if(names&&basename(args.importer)==='calibration.ts')return {path:names.join(','),namespace:'ri-mock'};});
         plugin.onLoad({filter:/.*/,namespace:'ri-mock'},args=>({loader:'js',resolveDir:process.cwd(),contents:
           (args.path==='beginRenderRecording'?'import {beginRenderRecording as begin} from "./tools/m1010r/render-host.ts";'+
             'export const beginRenderRecording=(...args)=>globalThis.doubles.beginRenderRecording(begin,...args);':

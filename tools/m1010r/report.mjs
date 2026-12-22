@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ROOT, cachePath, digest, verifyReference } from './build.mjs';
+import { ROOT, cachePath, digest, rootPath, verifyReference } from './build.mjs';
 import { CALIBRATION_CASES } from './study.mjs';
 
 const DIRECTORY = '.cache/m1010r/calibration-01';
@@ -12,7 +12,7 @@ const fields = (value, names) => Object.fromEntries(names.filter(name => value &
 
 export function referenceEvidence(path) {
   const absolute = cachePath(path), bytes = readFileSync(absolute);
-  return { path: relative(ROOT, absolute), bytes: bytes.length, sha256: digest(bytes) };
+  return { path: rootPath(absolute), bytes: bytes.length, sha256: digest(bytes) };
 }
 
 export function controlDiagnosis(record, bytes) {
@@ -140,5 +140,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   assert(bytes.length <= 180000, 'Compact replay report exceeded its prospective budget');
   if (process.argv[2] === '--check') assert.deepEqual(readFileSync(path), bytes, 'Replay report is not reproducible');
   else writeFileSync(path, bytes);
-  console.log(JSON.stringify({ path: relative(ROOT, path), bytes: bytes.length, sha256: digest(bytes), verified: true }));
+  console.log(JSON.stringify({ path: rootPath(path), bytes: bytes.length, sha256: digest(bytes), verified: true }));
 }

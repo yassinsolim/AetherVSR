@@ -19,7 +19,9 @@ export const RAW_REPLACEMENT = Object.freeze({ id: 'raw60-soak-replacement-1', r
 const VERSION = '44.4.1';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const git = args => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: 10000 }).trim();
-const pin = path => { const bytes = readFileSync(localPath(path)); return { path: relative(ROOT, resolve(ROOT, path)), bytes: bytes.length, sha256: digest(bytes) }; };
+/** `localPath` accepts only '/', so recorded names must use it on every host. */
+const portable = (root, path) => relative(root, path).split(sep).join('/');
+const pin = path => { const bytes = readFileSync(localPath(path)); return { path: portable(ROOT, resolve(ROOT, path)), bytes: bytes.length, sha256: digest(bytes) }; };
 
 export function soakOutput(directory, root = ROOT) {
   const output = localPath(directory, root), base = resolve(root, '.cache/m11');
@@ -44,7 +46,7 @@ export function validateLongMediaManifest(manifest, mediaPath, root = ROOT, runP
   assert(typeof manifest.bytes === 'number' && Number.isSafeInteger(manifest.bytes) && manifest.bytes > 0);
   assert(/^[a-f0-9]{64}$/.test(manifest.sha256));
   const path = containedFile(mediaPath, root);
-  if (manifest.path !== undefined) assert.equal(manifest.path, relative(root, path));
+  if (manifest.path !== undefined) assert.equal(manifest.path, portable(root, path));
   const bytes = readFileSync(path); assert.equal(bytes.length, manifest.bytes); assert.equal(digest(bytes), manifest.sha256);
   if (manifest.durationSeconds !== undefined) {
     assert(typeof manifest.durationSeconds === 'number' && Number.isFinite(manifest.durationSeconds));
@@ -60,7 +62,7 @@ export function validateLongMediaManifest(manifest, mediaPath, root = ROOT, runP
       if (manifest.probe.outputSha256 !== undefined) assert.equal(digest(Buffer.from(output)), manifest.probe.outputSha256);
     }
   }
-  return { ...manifest, path: relative(root, path), durationMs: Math.round((manifest.durationSeconds ?? manifest.seconds) * 1000) };
+  return { ...manifest, path: portable(root, path), durationMs: Math.round((manifest.durationSeconds ?? manifest.seconds) * 1000) };
 }
 
 export function integrityPass(witness, final) {
@@ -111,7 +113,7 @@ function nativeState({ app, BrowserWindow, screen }) {
 }
 
 export async function runSoak(output, { shortPath = '.cache/m11/playback-01/result.json', mediaPath, mediaManifest, ancestor = null, arms = SOAK_ARMS, replacement = false } = {}) {
-  const directory = soakOutput(output), report = { schema: 'aethervsr.m11.long-soak/1', output: relative(ROOT, directory), verdict: 'FAIL', startedAt: new Date().toISOString(),
+  const directory = soakOutput(output), report = { schema: 'aethervsr.m11.long-soak/1', output: portable(ROOT, directory), verdict: 'FAIL', startedAt: new Date().toISOString(),
     arms: arms.map(spec => ({ ...spec, verdict: 'NOT_RUN', reason: 'Earlier gate not completed' })), errors: [], replacement,
     bounds: { runMs: 1320000, warmupMs: 9000, observationMs: SOAK_DURATION_MS, closeMs: 10000 },
     host: { hostname: hostname(), platform: platform(), release: release(), arch: arch(), node: process.versions },
@@ -119,7 +121,7 @@ export async function runSoak(output, { shortPath = '.cache/m11/playback-01/resu
   assert(mediaPath && mediaManifest); const manifest = validateLongMediaManifest(JSON.parse(readFileSync(localPath(mediaManifest), 'utf8')), mediaPath, ROOT,
     (command, path) => execFileSync(command[0], command.slice(1).map(value => value === '{path}' ? path : value), { encoding: 'utf8', timeout: 30000 }));
   const current = git(['rev-parse', 'HEAD']); verifyShortSoakPrerequisites(JSON.parse(readFileSync(localPath(shortPath), 'utf8')), current, ancestor);
-  const write = (name, value) => { const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n'); const path = join(directory, name); writeFileSync(path, bytes, { flag: 'wx' }); return { path: relative(ROOT, path), bytes: bytes.length, sha256: digest(bytes) }; };
+  const write = (name, value) => { const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n'); const path = join(directory, name); writeFileSync(path, bytes, { flag: 'wx' }); return { path: portable(ROOT, path), bytes: bytes.length, sha256: digest(bytes) }; };
   mkdirSync(directory); report.media = { ...manifest, file: pin(mediaPath) }; report.prerequisites = pin(shortPath);
   let app = null, page = null, child = null, exited = null, stopping = false;
   const abort = reason => { if (!stopping) { stopping = true; report.errors.push(String(reason)); } };

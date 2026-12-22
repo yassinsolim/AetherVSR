@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { ROOT, sha256 } from '../m10-fixtures.mjs';
 import { nativeWindow } from '../m105-accounting.mjs';
@@ -474,7 +475,7 @@ export async function runSelfCapture(directory) {
   } finally { await native?.close(); await fixtures?.close(); }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === new URL(import.meta.url).pathname) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   assert(['tab', 'self'].includes(process.argv[2]), 'Use tab or self');
   await (process.argv[2] === 'tab' ? runTabFidelity : runSelfCapture)(process.argv[3]);
 }
