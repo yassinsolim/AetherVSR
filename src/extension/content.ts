@@ -8,6 +8,15 @@ import { MODEL_SHA256, parseContentCommand, parseModelResponse, type ExtensionSt
 
 declare const __AETHERVSR_TEST__: boolean;
 
+type Fault = { code: StatusCode; message: string };
+
+/** Failures that belong to the loaded media rather than to the element, the page or the device. */
+const MEDIA_FAULTS: Partial<Record<StatusCode, true>> = { 'cors-blocked': true, 'unsupported-media': true, 'protected-media': true };
+
+class InsecurePageError extends Error {
+  constructor() { super('WebGPU needs a secure (HTTPS) page; the original video is unchanged.'); }
+}
+
 class DocumentAdapter {
   private enabled = false;
   private mode: RuntimeMode = 'auto';
@@ -22,8 +31,8 @@ class DocumentAdapter {
   private videos: HTMLVideoElement[] = [];
   private ids = new WeakMap<HTMLVideoElement, number>();
   private nextId = 0;
-  private blocked = new WeakMap<HTMLVideoElement, { code: StatusCode; message: string }>();
-  private fault: { code: StatusCode; message: string } | null = null;
+  private blocked = new WeakMap<HTMLVideoElement, Fault & { source: string }>();
+  private fault: Fault | null = null;
   private embeddedFrames = 0;
   private starting = false;
   private pendingOwner: HTMLVideoElement | null = null;
@@ -61,7 +70,7 @@ class DocumentAdapter {
         this.schedule();
       } else if (this.attachment?.snapshot().ready && !this.attachment.canvas.isConnected) {
         const owner = this.attachment.video;
-        this.blocked.set(owner, { code: 'unsupported-geometry', message: 'The page removed the owned output. Disable and enable to retry.' });
+        this.block(owner, { code: 'unsupported-geometry', message: 'The page removed the owned output. Disable and enable to retry.' });
         this.detach('overlay removed');
         this.schedule();
       }
@@ -83,10 +92,19 @@ class DocumentAdapter {
 
   private listen(target: EventTarget): void {
     for (const type of ['playing', 'pause', 'loadeddata', 'emptied', 'resize', 'fullscreenchange', 'visibilitychange']) {
-      const listener = () => this.schedule();
+      const listener = (event: Event) => {
+        if (type === 'loadeddata') this.unblockNewSource(event.target as HTMLVideoElement);
+        this.schedule();
+      };
       target.addEventListener(type, listener, true);
       this.listeners.push([target, type, listener]);
     }
+  }
+
+  /** Single-page sites reuse one element, so a failure caused by its media ends with that media. */
+  private unblockNewSource(video: HTMLVideoElement): void {
+    const blocked = this.blocked.get(video);
+    if (blocked && MEDIA_FAULTS[blocked.code] && blocked.source !== video.currentSrc) this.blocked.delete(video);
   }
 
   private reconcile(): void {
@@ -127,25 +145,36 @@ class DocumentAdapter {
     const selected = this.selector.update(candidates, performance.now());
     if (this.starting && selected !== this.pendingOwner) this.detach('pending owner changed');
     if (this.attachment && this.attachment.video !== selected) this.detach('primary owner changed');
+    // Recomputed every time, and before attach/refresh, which may report a newer failure.
+    this.fault = found.truncated ? { code: 'unsupported', message: 'Discovery reached its bounded node limit; not all video is inspected.' }
+      : selected ? null : this.explainNoOwner(found.videos, geometry);
     if (selected && !this.attachment && !this.starting) this.attach(selected);
     else if (this.attachment) this.attachment.refresh();
-    if (found.truncated) this.fault = { code: 'unsupported', message: 'Discovery reached its bounded node limit; not all video is inspected.' };
-    if (!selected && !this.fault) {
-      const protectedVideo = found.videos.some(video => video.mediaKeys);
-      const blocked = found.videos.map(video => this.blocked.get(video)).find(Boolean);
-      const rejected = found.videos.map(video => geometry.get(video)).find(result => result && !result.ok);
-      this.fault = protectedVideo ? { code: 'protected-media', message: 'Protected video intentionally remains unsupported.' }
-        : blocked ?? (rejected && !rejected.ok ? { code: rejected.code === 'offscreen' || rejected.code === 'video-not-ready'
-          ? 'unsupported-media' : rejected.code, message: rejected.reason }
-          : { code: found.embeddedFrames ? 'unsupported-frame' : 'no-video', message: found.embeddedFrames
-            ? 'Embedded frames are not inspected. This version supports top-document video only.'
-            : 'No eligible top-document video found. Inaccessible closed shadow video cannot be inspected.' });
-    }
     if (candidates.some(candidate => candidate.video !== selected && candidate.eligible && candidate.playing)) this.schedule();
   }
 
+  /** A failed owner explains more than a protected or hidden video elsewhere on the page. */
+  private explainNoOwner(videos: HTMLVideoElement[], geometry: Map<HTMLVideoElement, GeometryResult>): Fault {
+    const blocked = videos.map(video => this.blocked.get(video)).find(Boolean);
+    if (blocked) return { code: blocked.code, message: blocked.message };
+    if (videos.some(video => video.mediaKeys)) {
+      return { code: 'protected-media', message: 'Protected video intentionally remains unsupported.' };
+    }
+    for (const video of videos) {
+      const result = geometry.get(video);
+      if (result && !result.ok) return { code: result.code === 'offscreen' || result.code === 'video-not-ready'
+        ? 'unsupported-media' : result.code, message: result.reason };
+    }
+    return this.embeddedFrames
+      ? { code: 'unsupported-frame', message: 'Embedded frames are not inspected. This version supports top-document video only.' }
+      : { code: 'no-video', message: 'No eligible top-document video found. Inaccessible closed shadow video cannot be inspected.' };
+  }
+
   private loadModel(): Promise<PackedModel> {
-    this.model ??= (async () => {
+    if (this.model) return this.model;
+    const loading = (async () => {
+      // Chrome exposes neither crypto.subtle nor navigator.gpu to insecure pages.
+      if (!('subtle' in crypto)) throw new InsecurePageError();
       const response = parseModelResponse(await chrome.runtime.sendMessage({ type: 'm10.model' }));
       if (!response?.ok) throw new Error(response?.message ?? 'Invalid packaged model response.');
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(response.modelJson));
@@ -153,20 +182,26 @@ class DocumentAdapter {
       if (hash !== MODEL_SHA256) throw new Error('Packaged model hash mismatch.');
       return packModel(JSON.parse(response.modelJson) as ModelFile);
     })();
-    return this.model;
+    this.model = loading;
+    // A cached rejection would fail every later video until the user disables and enables again.
+    loading.catch(() => { if (this.model === loading) this.model = null; });
+    return loading;
+  }
+
+  private block(video: HTMLVideoElement, fault: Fault): void {
+    this.blocked.set(video, { ...fault, source: video.currentSrc });
   }
 
   private attach(video: HTMLVideoElement): void {
     this.starting = true;
     this.pendingOwner = video;
     const generation = ++this.generation;
-    this.fault = null;
     void this.loadModel().then(async model => {
       if (!this.enabled || generation !== this.generation || !video.isConnected) return;
       const attachment = new VideoAttachment(video, { mode: this.mode, model, ...this.testing,
         onFailure: (code, message) => {
           if (generation !== this.generation) return;
-          this.blocked.set(video, { code, message });
+          this.block(video, { code, message });
           this.fault = { code, message };
           this.detach('attachment unsupported or failed');
           this.schedule();
@@ -180,8 +215,10 @@ class DocumentAdapter {
       if (!this.enabled || generation !== this.generation) attachment.destroy();
     }).catch(error => {
       if (generation !== this.generation) return;
-      this.fault = { code: 'error', message: `Model/runtime initialization failed: ${String(error).slice(0, 500)}` };
-      this.blocked.set(video, this.fault);
+      this.fault = error instanceof InsecurePageError ? { code: 'webgpu-unavailable', message: error.message }
+        : { code: 'error', message: `Model/runtime initialization failed: ${String(error).slice(0, 500)}` };
+      this.block(video, this.fault);
+      this.schedule();
     }).finally(() => {
       if (generation === this.generation) { this.starting = false; this.pendingOwner = null; }
     });
@@ -229,7 +266,7 @@ class DocumentAdapter {
       code: !this.enabled ? 'inactive' : this.fault?.code ?? (attachment?.ready ? 'active' : attachment?.suspendedReason ? 'suspended' : 'discovering'),
       message: !this.enabled ? 'Enhancement is disabled; original video is unchanged.' : this.fault?.message ??
         (attachment?.suspendedReason ? `Original video shown: ${attachment.suspendedReason}` :
-          attachment?.controllerState === 'unavailable' ? 'GPU timestamps unavailable; Catmull-Rom only.' :
+          attachment?.controllerState === 'unavailable' ? `Catmull-Rom only: ${attachment.controllerReason}.` :
             attachment?.controllerReason ?? 'Finding supported top-document video.'),
       mode: this.mode, current: attachment?.current ?? null, candidates: this.videos.length,
       embeddedFrames: this.embeddedFrames, owner: this.attachment ? `video-${this.id(this.attachment.video)}` : null,

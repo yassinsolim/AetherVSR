@@ -341,7 +341,7 @@ attribute is modified, replaced or reparented; only extension-owned DOM is added
 and removed.
 
 The production extension payload SHA256 is
-`754e6b8b585035d36bb89fe04f79cdde112673a8cf9bfecc7e0a6490fcf1e86b`. The recorded
+`918e25648520a97133170ab84e6800d12c5e2b10084568c4839c18ca1162c824`. The recorded
 M10–M13 browser measurements used the earlier frozen payload
 `46cebd53b7665ce48772792d2ec2eb73057e915d93ef76374900f30a159ac551`
 ([payload verification](results/m13-phase2-verification.json)) and have not been

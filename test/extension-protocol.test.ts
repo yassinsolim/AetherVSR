@@ -281,6 +281,15 @@ describe('extension worker authorization', () => {
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(harness.api.runtime.getURL(MODEL_PATH));
   });
 
+  it('fetches the packaged model again after one failed load', async () => {
+    const harness = workerHarness();
+    const bytes = readFileSync(new URL('../public/models/aethersr-c16d2.json', import.meta.url));
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(new Response(bytes)));
+    await harness.command('m10.enable');
+    expect(await harness.worker.handleMessage({ type: 'm10.model' }, harness.content())).toMatchObject({ ok: false, code: 'error' });
+    expect(await harness.worker.handleMessage({ type: 'm10.model' }, harness.content())).toMatchObject({ ok: true, sha256: MODEL_SHA256 });
+  });
+
   it('rejects corrupted bytes and navigation during model delivery', async () => {
     const harness = workerHarness();
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
