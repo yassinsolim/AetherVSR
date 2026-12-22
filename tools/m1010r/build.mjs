@@ -14,6 +14,8 @@ export const DEFAULT_MEDIA = '.cache/m1010r/media-01/media.json';
 export const PROVENANCE_FILE = 'research-provenance.json';
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 export const git = args => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
+/** Recorded names use '/' on every host, as Git and esbuild metadata do. */
+export const rootPath = path => relative(ROOT, path).split(sep).join('/');
 export const manifest = {
   manifest_version: 3, name: 'AetherVSR M10.10R Calibration', version: '0.0.1', minimum_chrome_version: '116',
   background: { service_worker: 'service-worker.js' },
@@ -29,7 +31,7 @@ const buildSources = ['tools/m1010r/build.mjs', 'tools/m1010r/media.mjs', 'tools
 export function verifyInstrumentInputs(inputs) {
   assert(Array.isArray(inputs) && inputs.length > 0, 'Missing instrument bundle inputs');
   for (const name of inputs) {
-    assert(typeof name === 'string' && relative(ROOT, resolve(ROOT, name)) === name, 'Noncanonical instrument input');
+    assert(typeof name === 'string' && rootPath(resolve(ROOT, name)) === name, 'Noncanonical instrument input');
     assert(/^(?:src\/core\/(?:pipeline|types|gpu\/device|acquisition\/(?:frame-importer|video-source)|metrics\/(?:gpu-timer|stats)|present\/canvas-target|upscale\/(?:baseline-scaler|baseline\.wgsl))|tools\/m1010r\/(?:calibration|probe|audio-control|render-host|render-control|render-recorder))\.ts$/.test(name),
       `Forbidden instrument input: ${name}`);
   }
@@ -50,7 +52,7 @@ function canonicalCachePath(path) {
 export function cachePaths(paths) {
   assert(Array.isArray(paths), 'Artifact paths must be an array');
   const absolute = paths.map(canonicalCachePath);
-  const names = [...new Set(absolute.map(path => relative(ROOT, path)))];
+  const names = [...new Set(absolute.map(rootPath))];
   if (!names.length) return absolute;
   const output = execFileSync('git', ['check-ignore', '--stdin', '-z'], {
     cwd: ROOT, encoding: 'utf8', input: names.join('\0') + '\0',
@@ -145,7 +147,7 @@ export function verifyBuild(outdir = DEFAULT_EXTENSION) {
     assert.equal(typeof provenance.sourceDirty, 'boolean');
     for (const [name, expectedSource] of Object.entries(provenance.sourceFiles)) {
       const path = resolve(ROOT, name);
-      assert(path.startsWith(ROOT + sep) && relative(ROOT, path) === name, 'Build input outside repository');
+      assert(path.startsWith(ROOT + sep) && rootPath(path) === name, 'Build input outside repository');
       assert.deepEqual(fileInfo(readFileSync(path)), expectedSource, `Build input changed: ${name}`);
     }
   }
@@ -190,7 +192,7 @@ export async function buildCalibration(outdir = DEFAULT_EXTENSION, mediaManifest
       define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', __M1010RI__: String(instrument) } });
     assert.equal(built.outputFiles.length, 1);
     assert(Object.values(built.metafile.outputs).every(output => output.imports.length === 0), 'Bundle must be self-contained');
-    const inputs = Object.keys(built.metafile.inputs).map(input => relative(ROOT, resolve(ROOT, input))).sort();
+    const inputs = Object.keys(built.metafile.inputs).map(input => rootPath(resolve(ROOT, input))).sort();
     if (instrument) verifyInstrumentInputs(inputs);
     bundleInputs[`${entry}.js`] = inputs;
     for (const input of inputs) sourceFiles.add(input);
@@ -219,7 +221,7 @@ export async function buildCalibration(outdir = DEFAULT_EXTENSION, mediaManifest
     mkdirSync(dirname(join(directory, name)), { recursive: true });
     writeFileSync(join(directory, name), bytes, { flag: 'wx' });
   }
-  return { directory: relative(ROOT, directory), provenance };
+  return { directory: rootPath(directory), provenance };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

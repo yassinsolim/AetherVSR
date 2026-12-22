@@ -133,7 +133,8 @@ export function createExtensionWorker(api: typeof chrome) {
   }
 
   function loadModel(): Promise<Extract<ModelResponse, { ok: true }>> {
-    model ??= (async () => {
+    if (model) return model;
+    const loading = (async (): Promise<Extract<ModelResponse, { ok: true }>> => {
       const response = await fetch(api.runtime.getURL(MODEL_PATH));
       if (!response.ok) throw new Error('The packaged model is unavailable.');
       const bytes = await response.arrayBuffer();
@@ -142,7 +143,10 @@ export function createExtensionWorker(api: typeof chrome) {
       if (bytes.byteLength !== MODEL_BYTES || sha256 !== MODEL_SHA256) throw new Error('The packaged model failed integrity validation.');
       return { ok: true, modelJson: new TextDecoder('utf-8', { fatal: true }).decode(bytes), sha256 };
     })();
-    return model;
+    model = loading;
+    // Keep only success: a cached rejection would fail every request until the worker restarts.
+    loading.catch(() => { if (model === loading) model = undefined; });
+    return loading;
   }
 
   async function handleMessage(message: unknown, sender: chrome.runtime.MessageSender): Promise<ExtensionResponse | ModelResponse> {

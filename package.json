@@ -20,7 +20,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "check:m1010r": "node tools/m1010r/check.mjs",
-    "lint": "eslint . --ignore-pattern 'dist-extension/**' --ignore-pattern 'dist-extension-test/**'",
+    "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest"
   },

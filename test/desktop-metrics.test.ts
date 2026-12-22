@@ -50,7 +50,7 @@ describe('M11 conditional soak apparatus', () => {
     assert.equal(validateLongMediaManifest(manifest,'.cache/m11/replay-60.mp4',root).durationMs,610000);
     for(const mutate of [value=>value.seconds=609,value=>value.frames--,value=>value.fps=30,value=>value.width=1920,value=>value.bytes++,value=>value.sha256='0'.repeat(64),value=>value.schema='wrong']){const bad=structuredClone(manifest);mutate(bad);assert.throws(()=>validateLongMediaManifest(bad,'.cache/m11/replay-60.mp4',root));}
     assert.throws(()=>validateLongMediaManifest(manifest,'.cache/m11/missing.mp4',root));assert.throws(()=>validateLongMediaManifest({...manifest,durationSeconds:609.9},'.cache/m11/replay-60.mp4',root));
-    symlinkSync(path,join(root,'.cache/m11/link.mp4'));assert.throws(()=>validateLongMediaManifest(manifest,'.cache/m11/link.mp4',root));
+    symlinkSync(process.platform==='win32'?join(root,'.cache'):path,join(root,'.cache/m11/link.mp4'),'junction');assert.throws(()=>validateLongMediaManifest(manifest,'.cache/m11/link.mp4',root),/Symlinked path/);
     for(const value of ['.cache/m11','../escape','.cache/m11/../escape'])assert.throws(()=>soakOutput(value,root));
     assert.deepEqual(SOAK_ARMS.map(row=>row.id),['raw60-soak','neural60-soak']);assert.equal(RAW_REPLACEMENT.id,'raw60-soak-replacement-1');assert.equal(RAW_REPLACEMENT.raw,true);assert.equal(SOAK_ARMS[0].raw,true);assert.equal(SOAK_ARMS[1].raw,false);assert.equal(SOAK_DURATION_MS,600000);
     const witness=[{visibility:'visible',documentFocused:true,nativeFocused:true,nativeVisible:true,bounds:{width:1280,height:720},display:{id:1}}];assert(integrityPass(witness,witness[0]));assert(!integrityPass([{...witness[0],nativeFocused:false}],witness[0]));assert(!integrityPass(witness,{...witness[0],documentFocused:false}));rmSync(root,{recursive:true});
@@ -463,6 +463,7 @@ describe('M11 software playback metrics (synthetic observations, not native meas
 function playbackCheck(source: string) {
   execFileSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
+    import {resolve} from 'node:path';
     import {SHORT, shortMedia, playbackOutput, analyzeRaw, verifyPayload, verifyPrerequisites} from './tools/m11/playback.mjs';
     ${source}
   `], { cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 15000 });
@@ -495,10 +496,10 @@ describe('M11 bounded playback orchestration (no native apps)', () => {
     assert.equal(shortMedia(60).path,'.cache/m1010r/media-02/replay-60.mp4');
     for(const value of ['other.mp4','./.cache/m1010r/media-02/replay-60.mp4']) assert.throws(()=>shortMedia(60,value));
     for(const path of ['../escape','/tmp/escape','.cache/m11/../escape','.cache/m11/playback-app/child','.cache/m12/playback-app','.cache/m12/playback-app/child','.cache/m11','.cache/m11/old-attempt/new']) assert.throws(()=>playbackOutput(path));
-    assert(playbackOutput('.cache/m11/playback-new').endsWith('/playback-new'));
+    assert.equal(playbackOutput('.cache/m11/playback-new'),resolve('.cache/m11/playback-new'));
     const {mkdtempSync,mkdirSync,symlinkSync,rmSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
     const root=mkdtempSync(join(tmpdir(),'m11-path-'));
-    try {mkdirSync(join(root,'.cache/m11'),{recursive:true});symlinkSync(tmpdir(),join(root,'.cache/m11/link'));assert.throws(()=>playbackOutput('.cache/m11/link/new',root));symlinkSync(join(root,'absent'),join(root,'.cache/m11/dangling'));assert.throws(()=>playbackOutput('.cache/m11/dangling/new',root));} finally {rmSync(root,{recursive:true});}
+    try {mkdirSync(join(root,'.cache/m11'),{recursive:true});symlinkSync(tmpdir(),join(root,'.cache/m11/link'),'junction');assert.throws(()=>playbackOutput('.cache/m11/link/new',root),/Symlinked path/);symlinkSync(join(root,'absent'),join(root,'.cache/m11/dangling'),'junction');assert.throws(()=>playbackOutput('.cache/m11/dangling/new',root),/Dangling symlink/);} finally {rmSync(root,{recursive:true});}
   `));
 
   it('counts the full actual raw interval, preserves zero metadata and separates losses', () => playbackCheck(`

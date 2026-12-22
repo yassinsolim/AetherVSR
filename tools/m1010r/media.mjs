@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { resolve, relative, join } from 'node:path';
+import { resolve, relative, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mediaRecipe } from '../m1010/fixtures.mjs';
 
@@ -10,6 +10,7 @@ export const COUNTER_WIDTH = 448;
 export const SIGNAL_SEED = 0x6d2b79f5;
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const rootPath = path => relative(root, path).split(sep).join('/');
 const ffmpeg = args => execFileSync('ffmpeg', args, { maxBuffer: 256 * 1024 * 1024 });
 const probe = (path, selection, entries) => JSON.parse(execFileSync('ffprobe', [
   '-v', 'error', '-select_streams', selection, '-show_entries', entries, '-of', 'json', path,
@@ -114,7 +115,7 @@ export function inspectReplayMedia(path, fps, seconds, { audioShiftSeconds = 0 }
 
 export function inspectShiftControls(manifest, directory) {
   const output = resolve(directory);
-  if (!output.startsWith(resolve(root, '.cache/m1010r') + '/')) throw new Error('Shift controls must stay ignored');
+  if (!output.startsWith(resolve(root, '.cache/m1010r') + sep)) throw new Error('Shift controls must stay ignored');
   mkdirSync(output, { recursive: true });
   const controls = [];
   for (const asset of manifest.assets) for (const shift of [-0.05, 0.05]) {
@@ -141,14 +142,14 @@ export function inspectShiftControls(manifest, directory) {
       referenceStart, shiftedStart, referenceFirstMediaTime: referenceFirst, shiftedFirstMediaTime: shiftedFirst,
       decodedSampleCount: inspected.pcm.length / 4, packetProbeSha256: digest(JSON.stringify(packets)),
       firstPackets: packets.packets.slice(0, 4), impulses: inspected.report.audio.impulses,
-      media: { path: relative(root, path), bytes: bytes.length, sha256: digest(bytes) }, command });
+      media: { path: rootPath(path), bytes: bytes.length, sha256: digest(bytes) }, command });
   }
   return controls;
 }
 
 export function prepareReplayMedia(directory, seconds = 70) {
   const output = resolve(directory);
-  if (!output.startsWith(resolve(root, '.cache/m1010r') + '/')) throw new Error('Replay media must be in the ignored R cache');
+  if (!output.startsWith(resolve(root, '.cache/m1010r') + sep)) throw new Error('Replay media must be in the ignored R cache');
   mkdirSync(output, { recursive: true });
   const manifestPath = join(output, 'media.json');
   if (existsSync(manifestPath)) {
@@ -160,7 +161,7 @@ export function prepareReplayMedia(directory, seconds = 70) {
     }
     return manifest;
   }
-  const evidence = path => { const bytes = readFileSync(path); return { path: relative(root, path), bytes: bytes.length, sha256: digest(bytes) }; };
+  const evidence = path => { const bytes = readFileSync(path); return { path: rootPath(path), bytes: bytes.length, sha256: digest(bytes) }; };
   const signalPath = join(output, 'signal.s16le');
   writeFileSync(signalPath, signalPcm(seconds), { flag: 'wx' });
   const assets = [];
