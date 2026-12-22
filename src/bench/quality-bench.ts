@@ -75,62 +75,77 @@ export async function evaluateAgainstReference(
   const results: QualityScores[] = [];
 
   const runOne = async (label: string, scaler: Upscaler, ownsScaler: boolean): Promise<void> => {
-    scaler.configure({
-      device,
-      source: { width: lowRes.width, height: lowRes.height },
-      target: hr,
-      targetFormat: format,
-      sourceKind: 'sampled',
-      sampledSourceView: lrView,
-    });
-    const encoder = device.createCommandEncoder();
-    scaler.encode({ encoder, frame: { kind: 'sampled', view: lrView }, target: targetView, timing: null });
-    encoder.copyTextureToBuffer(
-      { texture: target },
-      { buffer: readback, bytesPerRow, rowsPerImage: hr.height },
-      { width: hr.width, height: hr.height },
-    );
-    device.queue.submit([encoder.finish()]);
-    await readback.mapAsync(GPUMapMode.READ);
-    const padded = new Uint8Array(readback.getMappedRange().slice(0));
-    readback.unmap();
-    const tight = new Uint8Array(unpaddedBytesPerRow * hr.height);
-    for (let y = 0; y < hr.height; y++) {
-      tight.set(
-        padded.subarray(y * bytesPerRow, y * bytesPerRow + unpaddedBytesPerRow),
-        y * unpaddedBytesPerRow,
-      );
+    try {
+      // WebGPU drops an invalid submit without throwing, which leaves the previous
+      // scaler's image in `target` to be scored under this label.
+      let invalid: GPUError | null = null;
+      device.pushErrorScope('validation');
+      try {
+        scaler.configure({
+          device,
+          source: { width: lowRes.width, height: lowRes.height },
+          target: hr,
+          targetFormat: format,
+          sourceKind: 'sampled',
+          sampledSourceView: lrView,
+        });
+        const encoder = device.createCommandEncoder();
+        scaler.encode({ encoder, frame: { kind: 'sampled', view: lrView }, target: targetView, timing: null });
+        encoder.copyTextureToBuffer(
+          { texture: target },
+          { buffer: readback, bytesPerRow, rowsPerImage: hr.height },
+          { width: hr.width, height: hr.height },
+        );
+        device.queue.submit([encoder.finish()]);
+      } finally {
+        invalid = await device.popErrorScope();
+      }
+      if (invalid) throw new Error(`${label} drew nothing: ${invalid.message}`);
+      await readback.mapAsync(GPUMapMode.READ);
+      const padded = new Uint8Array(readback.getMappedRange().slice(0));
+      readback.unmap();
+      const tight = new Uint8Array(unpaddedBytesPerRow * hr.height);
+      for (let y = 0; y < hr.height; y++) {
+        tight.set(
+          padded.subarray(y * bytesPerRow, y * bytesPerRow + unpaddedBytesPerRow),
+          y * unpaddedBytesPerRow,
+        );
+      }
+      results.push(score(label, reference, tight));
+    } finally {
+      if (ownsScaler) scaler.destroy();
     }
-    results.push(score(label, reference, tight));
-    if (ownsScaler) scaler.destroy();
   };
 
-  for (const filter of filters) {
-    const scaler = new BaselineScaler(filter);
-    scaler.configure({
-      device,
-      source: { width: lowRes.width, height: lowRes.height },
-      target: hr,
-      targetFormat: format,
-      sourceKind: 'sampled',
-    });
-    scaler.destroy();
-    await runOne(`baseline-${filter}`, new BaselineScaler(filter), true);
+  try {
+    for (const filter of filters) {
+      const scaler = new BaselineScaler(filter);
+      scaler.configure({
+        device,
+        source: { width: lowRes.width, height: lowRes.height },
+        target: hr,
+        targetFormat: format,
+        sourceKind: 'sampled',
+      });
+      scaler.destroy();
+      await runOne(`baseline-${filter}`, new BaselineScaler(filter), true);
+    }
+
+    for (const item of extra) {
+      await runOne(item.label, item.upscaler, false);
+    }
+
+    // A control: the LR image itself, nearest-neighbour expanded on the CPU.
+    // Any GPU scaler that cannot beat this is broken, so it anchors the scale.
+    results.push(score('control-nearest', reference, nearestExpand(lowRes, hr)));
+
+    return results;
+  } finally {
+    lrBitmap.close();
+    lrTexture.destroy();
+    target.destroy();
+    readback.destroy();
   }
-
-  for (const item of extra) {
-    await runOne(item.label, item.upscaler, false);
-  }
-
-  // A control: the LR image itself, nearest-neighbour expanded on the CPU.
-  // Any GPU scaler that cannot beat this is broken, so it anchors the scale.
-  results.push(score('control-nearest', reference, nearestExpand(lowRes, hr)));
-
-  lrBitmap.close();
-  lrTexture.destroy();
-  target.destroy();
-  readback.destroy();
-  return results;
 }
 
 /** Nearest-neighbour 2x expansion, used only as a lower-bound control. */

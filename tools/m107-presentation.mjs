@@ -220,6 +220,10 @@ export function transitionVerdict(trace, actions, negative=false) {
 }
 
 export async function runTransitions(prefix,{strategy=1,repeats=3,only=null,production=false}={}) {
+  assert(Number.isInteger(repeats)&&repeats>0,'repeats must be a positive integer');
+  for(const name of only??[])assert(TRANSITIONS.some(item=>item.name===name),`Unknown transition: ${name}`);
+  const cases=only?TRANSITIONS.filter(item=>only.includes(item.name)):TRANSITIONS;
+  assert(cases.length>0,'No transition selected');
   prefix=resolve(prefix);assert(!existsSync(`${prefix}.json`));assert(prefix.startsWith(join(ROOT,'.cache/m107/')));mkdirSync(dirname(prefix),{recursive:true});
   const current=verifyBuild(!production);
   let build=current;
@@ -229,7 +233,6 @@ export async function runTransitions(prefix,{strategy=1,repeats=3,only=null,prod
     assert.equal(provenance.bundleSha256,'ef2e17d32009d1c7bb18a1fc0449d64723b7df763ca43d10b63737edb8e977c7');
     build={directory,provenance};
   }
-  const cases=only?TRANSITIONS.filter(item=>only.includes(item.name)):TRANSITIONS;
   const oracle=geometryOracleSource();
   const report={phase:'TRANSITIONS',strategy,production,repeats,build,apparatus:current.provenance.sourceCommit,environment:presentationEnvironment(),started:new Date().toISOString(),results:[],verdict:'UNVERIFIED'};
   let native,server;

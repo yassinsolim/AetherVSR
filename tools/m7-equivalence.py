@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 import subprocess
@@ -56,6 +57,17 @@ def rebuild_from_export(payload: dict) -> AetherSR:
     return model.eval()
 
 
+def finite_or_null(value):
+    """JSON has no NaN or infinity; a measurement that produced one is null."""
+    if isinstance(value, dict):
+        return {k: finite_or_null(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [finite_or_null(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Boundary-by-boundary equivalence proof.")
     ap.add_argument("--rungs", default="R1,R2,R3")
@@ -72,7 +84,7 @@ def main() -> int:
         if template["features"] != 16 or template["depth"] != 2:
             raise SystemExit("proof template must describe C16D2")
         os.makedirs(args.export_dir, exist_ok=True)
-    for rung in [r for r in args.rungs.split(",") if r.strip()]:
+    for rung in [r.strip() for r in args.rungs.split(",") if r.strip()]:
         for seed in [int(s) for s in args.seeds.split(",") if s.strip()]:
             torch.manual_seed(seed)
             rep = RepAetherSR(16, 2, branches=LADDERS[rung]).eval()
@@ -139,10 +151,11 @@ def main() -> int:
                 "artifacts": artifacts,
             })
 
-    worst = max(
-        max(b["multiBranchVsFused"], b["fusedVsReloaded"], b["multiBranchVsReloaded"])
-        for b in boundaries
-    )
+    # `max` drops a NaN that is not its first operand, so finiteness is checked
+    # on every link before the largest one is taken.
+    errors = [b[link] for b in boundaries
+              for link in ("multiBranchVsFused", "fusedVsReloaded", "multiBranchVsReloaded")]
+    worst = max(errors) if all(math.isfinite(e) for e in errors) else math.nan
     report = {
         "schema": "aethervsr.m7-equivalence/1",
         "chain": "multi-branch PyTorch -> fused PyTorch -> parsed exported JSON",
@@ -156,7 +169,7 @@ def main() -> int:
     }
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=1)
+        json.dump(finite_or_null(report), fh, indent=1, allow_nan=False)
 
     print(f"  {'rung':<5}{'seed':>5}{'train':>8}{'fused':>7}"
           f"{'branch->fused':>15}{'fused->json':>13}{'branch->json':>14}", file=sys.stderr)

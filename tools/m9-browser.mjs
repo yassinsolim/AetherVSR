@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -22,6 +23,14 @@ export async function openNativeChrome(args = [], { profileDirectory } = {}) {
     child.kill('SIGTERM');
     try { await exited; } finally { clearTimeout(timer); }
   };
+  // Chrome's helpers can hold profile files briefly after it exits, and on Windows
+  // only the async rm retries those. A folder that still stays is reported, not
+  // thrown: that would replace the launch error or skip the caller's report.
+  const removeProfile = async () => {
+    if (profileDirectory) return;
+    try { await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+    catch (error) { console.error(`Chrome profile left at ${profile}: ${String(error)}`); }
+  };
   let browser;
   try {
     const endpoint = await new Promise((resolveEndpoint, reject) => {
@@ -38,7 +47,7 @@ export async function openNativeChrome(args = [], { profileDirectory } = {}) {
     browser = await chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: 15000 });
   } catch (error) {
     await terminate();
-    if (!profileDirectory) rmSync(profile, { recursive: true, force: true });
+    await removeProfile();
     throw error;
   }
   return { browser, context: browser.contexts()[0], executable,
@@ -49,7 +58,7 @@ export async function openNativeChrome(args = [], { profileDirectory } = {}) {
       } finally {
         clearTimeout(timer);
         await terminate();
-        if (!profileDirectory) rmSync(profile, { recursive: true, force: true });
+        await removeProfile();
       }
     } };
 }

@@ -105,7 +105,11 @@ def main() -> int:
             text = label if label == "reference" else f"{label}  {d:.2f} dB"
             draw.text((i * tile + 6, 4), text, fill=(220, 220, 230))
 
-        name = f"{os.path.splitext(os.path.basename(path))[0]}-{args.profile}.png"
+        stem = f"{os.path.splitext(os.path.basename(path))[0]}-{args.profile}"
+        used = {entry["file"] for entry in index}
+        name, copy = f"{stem}.png", 2
+        while name in used:
+            name, copy = f"{stem}-{copy}.png", copy + 1
         sheet.save(os.path.join(args.out, name))
         index.append({"file": name, "source": path, "crop": [x, y, CROP, CROP], "profile": args.profile})
         print(f"  wrote {name}  crop at ({x},{y})")

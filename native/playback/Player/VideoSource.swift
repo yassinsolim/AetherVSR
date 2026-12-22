@@ -39,17 +39,32 @@ public final class DecodedFrame: @unchecked Sendable {
         let tracks = try await asset.loadTracks(withMediaType: .video)
         guard let track = tracks.first else { throw VideoError("No video track") }
         let size = try await track.load(.naturalSize), transform = try await track.load(.preferredTransform)
-        let rate = try await track.load(.nominalFrameRate), duration = try await asset.load(.duration)
+        let rate = try await track.load(.nominalFrameRate)
+        let duration = try await Self.playableDuration(asset: asset, track: track, fps: Double(rate))
         let descriptions = try await track.load(.formatDescriptions)
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         guard generation == sourceGeneration else { throw CancellationError() }
         guard size.width == 1280 && size.height == 720 && transform == .identity,
-              rate > 0 && rate <= 60.1, duration.seconds.isFinite && duration.seconds > 0,
+              rate > 0 && rate <= 60.1, duration.isFinite && duration > 0,
               descriptions.allSatisfy({ CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_H264 }) else { throw VideoError("Unsupported local video geometry/codec/rate") }
-        self.url = url; self.duration = duration.seconds; sourceFPS = Double(rate); hasAudio = !audioTracks.isEmpty
+        self.url = url; self.duration = duration; sourceFPS = Double(rate); hasAudio = !audioTracks.isEmpty
         let item = AVPlayerItem(asset: asset)
         looper = AVPlayerLooper(player: player, templateItem: item)
         attachOutput()
+    }
+
+    /// Longer audio and fragmented headers push the container duration past the last frame, where a seek finds nothing to show.
+    static func playableDuration(asset: AVURLAsset, track: AVAssetTrack, fps: Double) async throws -> Double {
+        let assetDuration = try await asset.load(.duration), range = try await track.load(.timeRange)
+        let last = try await track.load(.canProvideSampleCursors)
+            ? track.makeSampleCursor(presentationTimeStamp: assetDuration)?.presentationTimeStamp.seconds : nil
+        return playableDuration(asset: assetDuration.seconds, trackEnd: range.end.seconds, lastSample: last, fps: fps)
+    }
+
+    nonisolated static func playableDuration(asset: Double, trackEnd: Double, lastSample: Double?, fps: Double) -> Double {
+        let end = trackEnd.isFinite && trackEnd > 0 ? min(asset, trackEnd) : asset
+        guard let last = lastSample, last.isFinite, last >= 0, fps > 0 else { return end }
+        return min(end, last + 1 / fps)
     }
 
     public func attachOutput() {
