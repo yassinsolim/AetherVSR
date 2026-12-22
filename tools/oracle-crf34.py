@@ -421,9 +421,8 @@ def main() -> int:
             "refusing to run (this evaluation must stay confined to the frozen set)."
         )
 
-    # The oracle takes hours, so a condition that was never prepared is refused
-    # before it runs. A condition missing for some clips would be averaged over
-    # fewer clips than the report claims.
+    # Refused before any scoring: a condition missing for some clips would be
+    # averaged over fewer clips than the report claims.
     conditions = [c.strip() for c in args.conditions.split(",") if c.strip()]
     for condition in conditions:
         absent = [c for c in sorted(clip_ids)
