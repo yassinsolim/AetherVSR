@@ -47,14 +47,30 @@ export async function startCalibration(clip: string, neural = true) {
   window.addEventListener('blur', focus);
   visibility();
   focus();
-  video.src = clip;
-  await new Promise<void>((resolve, reject) => {
-    video.addEventListener('loadeddata', () => resolve(), { once: true });
-    video.addEventListener('error', () => reject(new Error(video.error?.message)), { once: true });
-    video.load();
-  });
-  await video.play();
-  pipeline.start();
+  const stop = (): void => {
+    video.pause();
+    pipeline.destroy();
+    cancelAnimationFrame(refreshHandle);
+    document.removeEventListener('visibilitychange', visibility);
+    window.removeEventListener('focus', focus);
+    window.removeEventListener('blur', focus);
+    unwatch();
+    gpu.device.destroy();
+  };
+  try {
+    video.src = clip;
+    await new Promise<void>((resolve, reject) => {
+      video.addEventListener('loadeddata', () => resolve(), { once: true });
+      video.addEventListener('error', () => reject(new Error(video.error?.message)), { once: true });
+      video.load();
+    });
+    await video.play();
+    pipeline.start();
+  } catch (error) {
+    // The caller never receives the handle that would let it stop this run.
+    stop();
+    throw error;
+  }
   return {
     async finish() {
       const ended = performance.now();
@@ -90,15 +106,6 @@ export async function startCalibration(clip: string, neural = true) {
           timestampQuery: gpu.capabilities.timestampQuery, visibility: document.visibilityState,
           focus: document.hasFocus(), screen: { width: screen.width, height: screen.height } } };
     },
-    stop() {
-      video.pause();
-      pipeline.destroy();
-      cancelAnimationFrame(refreshHandle);
-      document.removeEventListener('visibilitychange', visibility);
-      window.removeEventListener('focus', focus);
-      window.removeEventListener('blur', focus);
-      unwatch();
-      gpu.device.destroy();
-    },
+    stop,
   };
 }

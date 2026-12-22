@@ -12,6 +12,8 @@
  * the honest reference point for a kernel that has real work to do.
  */
 
+import { withCaseScope, type CaseScope } from './case-scope.js';
+
 const NS_PER_MS = 1_000_000;
 
 export interface RooflineResult {
@@ -86,13 +88,14 @@ ${body}
 /** Runs one compute pass repeatedly and returns the median GPU timestamp span. */
 async function timePass(
   device: GPUDevice,
+  scope: CaseScope,
   label: string,
   code: string,
   buffers: readonly GPUBuffer[],
   dispatchX: number,
   iterations: number,
 ): Promise<{ medianMs: number; samples: number; diagnostics: string[] }> {
-  device.pushErrorScope('validation');
+  scope.pushErrorScope('validation');
   const module = device.createShaderModule({ label, code });
   const pipeline = device.createComputePipeline({ label, layout: 'auto', compute: { module, entryPoint: 'main' } });
   const bindGroup = device.createBindGroup({
@@ -100,12 +103,13 @@ async function timePass(
     entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })),
   });
 
-  const querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
-  const resolve = device.createBuffer({
-    size: 16,
-    usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
-  });
-  const staging = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const querySet = scope.own(device.createQuerySet({ type: 'timestamp', count: 2 }));
+  const resolve = scope.own(
+    device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+  );
+  const staging = scope.own(
+    device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+  );
 
   const dispatch = (timed: boolean): GPUCommandBuffer => {
     const encoder = device.createCommandEncoder();
@@ -131,7 +135,7 @@ async function timePass(
   }
 
   const diagnostics: string[] = [];
-  const validation = await device.popErrorScope();
+  const validation = await scope.popErrorScope();
   if (validation) diagnostics.push(`validation ${validation.message}`);
   const info = await module.getCompilationInfo();
   for (const m of info.messages) if (m.type !== 'info') diagnostics.push(`${m.type} ${m.message}`);
@@ -144,16 +148,16 @@ async function timePass(
     staging.unmap();
     if (begin !== undefined && end !== undefined) {
       const ms = Number(end - begin) / NS_PER_MS;
-      if (ms > 0) samples.push(ms);
+      if (ms >= 0) samples.push(ms);
     }
   }
 
-  for (const b of [resolve, staging]) b.destroy();
-  querySet.destroy();
-
   samples.sort((a, b) => a - b);
+  const median = samples.length > 0 ? (samples[Math.floor(samples.length / 2)] as number) : NaN;
+  if (!(median > 0)) diagnostics.push('probe produced zero-length GPU timestamps: it did not run');
   return {
-    medianMs: samples.length > 0 ? (samples[Math.floor(samples.length / 2)] as number) : NaN,
+    // A throughput derived from a rejected pass would be infinite, or noise.
+    medianMs: diagnostics.length === 0 ? median : NaN,
     samples: samples.length,
     diagnostics,
   };
@@ -166,6 +170,10 @@ async function timePass(
  * an f16 convolution is like-for-like.
  */
 export async function measureRoofline(device: GPUDevice, useF16: boolean): Promise<RooflineResult[]> {
+  return withCaseScope(device, (scope) => measureProbes(device, scope, useF16));
+}
+
+async function measureProbes(device: GPUDevice, scope: CaseScope, useF16: boolean): Promise<RooflineResult[]> {
   const bytesPerElement = useF16 ? 2 : 4;
   const results: RooflineResult[] = [];
 
@@ -174,13 +182,18 @@ export async function measureRoofline(device: GPUDevice, useF16: boolean): Promi
   // the default 128 MiB storage binding limit.
   const vec4Count = (64 * 1024 * 1024) / (bytesPerElement * 4);
   const bufBytes = vec4Count * bytesPerElement * 4;
-  const src = device.createBuffer({ size: bufBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const dst = device.createBuffer({ size: bufBytes, usage: GPUBufferUsage.STORAGE });
-  const countBuf = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const src = scope.own(
+    device.createBuffer({ size: bufBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+  );
+  const dst = scope.own(device.createBuffer({ size: bufBytes, usage: GPUBufferUsage.STORAGE }));
+  const countBuf = scope.own(
+    device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+  );
   device.queue.writeBuffer(countBuf, 0, new Uint32Array([vec4Count]));
 
   const bw = await timePass(
     device,
+    scope,
     'roofline:bandwidth',
     bandwidthShader(useF16),
     [src, dst, countBuf],
@@ -199,18 +212,21 @@ export async function measureRoofline(device: GPUDevice, useF16: boolean): Promi
 
   // --- arithmetic ----------------------------------------------------------
   const aluThreads = 256 * 1024;
-  const aluSrc = device.createBuffer({
-    size: aluThreads * bytesPerElement * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  });
-  const aluDst = device.createBuffer({ size: aluThreads * bytesPerElement * 4, usage: GPUBufferUsage.STORAGE });
+  const aluBytes = aluThreads * bytesPerElement * 4;
+  const aluSrc = scope.own(
+    device.createBuffer({ size: aluBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+  );
+  const aluDst = scope.own(device.createBuffer({ size: aluBytes, usage: GPUBufferUsage.STORAGE }));
   const iters = 64;
   const unroll = 8;
-  const itersBuf = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const itersBuf = scope.own(
+    device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+  );
   device.queue.writeBuffer(itersBuf, 0, new Uint32Array([iters]));
 
   const alu = await timePass(
     device,
+    scope,
     'roofline:alu',
     aluShader(useF16, unroll),
     [aluSrc, aluDst, itersBuf],
@@ -228,6 +244,5 @@ export async function measureRoofline(device: GPUDevice, useF16: boolean): Promi
     diagnostics: alu.diagnostics,
   });
 
-  for (const b of [src, dst, countBuf, aluSrc, aluDst, itersBuf]) b.destroy();
   return results;
 }

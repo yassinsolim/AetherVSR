@@ -169,6 +169,13 @@ interface OrtModule {
  */
 let ortRuntimePoisoned = false;
 
+/**
+ * The WebAssembly build this page's runtime was instantiated from. `wasmPaths`
+ * is read only on first use, so a later probe asking for the other build would
+ * run on this one and be labelled with the build it did not use.
+ */
+let ortWasmVariant: 'asyncify' | 'jspi' | null = null;
+
 export async function probeOrt(config: OrtProbeConfig): Promise<OrtProbeResult> {
   // Deliberately no MAC/throughput figure. The probe cannot introspect the
   // loaded graph, so a caller-supplied channel count is not evidence that the
@@ -215,6 +222,13 @@ export async function probeOrt(config: OrtProbeConfig): Promise<OrtProbeResult> 
   // Explicit per-file URLs, not a prefix: ORT would otherwise construct the
   // paths itself and Vite would intercept the glue module import.
   const wasmVariant = config.wasmVariant ?? 'asyncify';
+  if (ortWasmVariant !== null && ortWasmVariant !== wasmVariant) {
+    return {
+      ...base,
+      error: `the ${ortWasmVariant} runtime is already loaded; reload the page to measure ${wasmVariant}`,
+    };
+  }
+  ortWasmVariant = wasmVariant;
   ort.env.wasm.wasmPaths =
     wasmVariant === 'jspi'
       ? { wasm: ortJspiWasmUrl, mjs: ortJspiMjsUrl }

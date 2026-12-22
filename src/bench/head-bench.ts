@@ -2,6 +2,7 @@ import {
   buildUpsampleHeadShader,
   packUpsampleHeadWeights,
 } from '../core/neural/upsample-head.wgsl.js';
+import { withCaseScope, type CaseScope } from './case-scope.js';
 import { floatToHalf } from './conv-bench.js';
 
 export interface HeadCase {
@@ -252,11 +253,11 @@ export class HeadBench {
 
   async run(cases: readonly HeadCase[]): Promise<HeadResult[]> {
     const out: HeadResult[] = [];
-    for (const c of cases) out.push(await this.runCase(c));
+    for (const c of cases) out.push(await withCaseScope(this.device, (scope) => this.runCase(c, scope)));
     return out;
   }
 
-  private async runCase(c: HeadCase): Promise<HeadResult> {
+  private async runCase(c: HeadCase, scope: CaseScope): Promise<HeadResult> {
     const { device } = this;
     const diagnostics: string[] = [];
     const bpe = c.useF16 ? 2 : 4;
@@ -264,20 +265,36 @@ export class HeadBench {
     const OW = c.width * 2;
     const OH = c.height * 2;
 
-    device.pushErrorScope('validation');
-    const features = device.createBuffer({
-      size: Math.ceil((pixels * c.inChannels * bpe) / 16) * 16,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
+    scope.pushErrorScope('validation');
+    const features = scope.own(
+      device.createBuffer({
+        size: Math.ceil((pixels * c.inChannels * bpe) / 16) * 16,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      }),
+    );
     const { planar, bias } = makeWeights(c.inChannels);
-    const weights = upload(device, packUpsampleHeadWeights(planar, c.inChannels), c.useF16);
-    const biases = upload(device, bias, c.useF16);
-    const dst = device.createTexture({
-      size: { width: OW, height: OH },
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.STORAGE_BINDING,
-    });
-    const params = device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const weights = scope.own(upload(device, packUpsampleHeadWeights(planar, c.inChannels), c.useF16));
+    const biases = scope.own(upload(device, bias, c.useF16));
+    const dst = scope.own(
+      device.createTexture({
+        size: { width: OW, height: OH },
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.STORAGE_BINDING,
+      }),
+    );
+    // The low-resolution frame the shader adds back when `globalResidual` is set.
+    const source = c.globalResidual
+      ? scope.own(
+          device.createTexture({
+            size: { width: c.width, height: c.height },
+            format: 'rgba8unorm',
+            usage: GPUTextureUsage.TEXTURE_BINDING,
+          }),
+        )
+      : null;
+    const params = scope.own(
+      device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+    );
     device.queue.writeBuffer(params, 0, new Uint32Array([c.width, c.height]));
 
     const module = device.createShaderModule({
@@ -307,15 +324,17 @@ export class HeadBench {
         { binding: 2, resource: { buffer: biases } },
         { binding: 3, resource: dst.createView() },
         { binding: 4, resource: { buffer: params } },
+        ...(source ? [{ binding: 5, resource: source.createView() }] : []),
       ],
     });
 
-    const querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
-    const resolve = device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
-    });
-    const staging = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const querySet = scope.own(device.createQuerySet({ type: 'timestamp', count: 2 }));
+    const resolve = scope.own(
+      device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    );
+    const staging = scope.own(
+      device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    );
 
     const gx = Math.ceil(OW / (c.tileX * c.blockX));
     const gy = Math.ceil(OH / (c.tileY * c.blockY));
@@ -340,7 +359,7 @@ export class HeadBench {
       for (let i = 0; i < 8; i++) device.queue.submit([encode(false)]);
       await device.queue.onSubmittedWorkDone();
     }
-    const validation = await device.popErrorScope();
+    const validation = await scope.popErrorScope();
     if (validation) diagnostics.push(`validation ${validation.message}`);
     for (const m of (await module.getCompilationInfo()).messages) {
       if (m.type !== 'info') diagnostics.push(`${m.type} ${m.message}`);
@@ -354,30 +373,27 @@ export class HeadBench {
       staging.unmap();
       if (b0 !== undefined && b1 !== undefined) {
         const ms = Number(b1 - b0) / NS_PER_MS;
-        if (ms > 0) samples.push(ms);
+        if (ms >= 0) samples.push(ms);
       }
     }
-
-    for (const b of [features, weights, biases, params, resolve, staging]) b.destroy();
-    dst.destroy();
-    querySet.destroy();
 
     samples.sort((a, b) => a - b);
     const median = samples.length > 0 ? (samples[Math.floor(samples.length / 2)] as number) : NaN;
     const executed = median > 0;
     if (!executed) diagnostics.push('head produced zero-length GPU timestamps: it did not run');
+    const valid = diagnostics.length === 0 && executed;
     // Issued extent covers the dispatch grid, matching the convolution harness.
     const macs = gx * c.tileX * c.blockX * gy * c.tileY * c.blockY * c.inChannels * 3 * 9;
 
     return {
       ...c,
       diagnostics,
-      valid: diagnostics.length === 0 && executed,
+      valid,
       medianMs: median,
       minMs: samples[0] ?? NaN,
       maxMs: samples[samples.length - 1] ?? NaN,
       macs,
-      gmacPerSecond: executed ? macs / (median / 1000) / 1e9 : NaN,
+      gmacPerSecond: valid ? macs / (median / 1000) / 1e9 : NaN,
     };
   }
 }
