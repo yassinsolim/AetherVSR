@@ -5,6 +5,7 @@ function check(source: string) {
   const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import {readFileSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs';
+    import {connect} from 'node:net';
     import {execFileSync} from 'node:child_process';
     import {runInNewContext} from 'node:vm';
     import {parseRange,mediaRecipe,splitFragments,serveFixtures} from './tools/m1010/fixtures.mjs';
@@ -75,6 +76,9 @@ describe('M10.10 local sources', () => {
       assert.equal(part.status,206);assert.deepEqual(Buffer.from(await part.arrayBuffer()),data.subarray(2,10));
       for(const [mode,cors]of [['cors','*'],['nocors',null]])assert.equal((await get('/'+mode+'/A.mp4',{method:'HEAD'})).headers.get('access-control-allow-origin'),cors);
       for(const [path,status,options]of [['/unknown',404],['/auth/omit/A.mp4',401],['/seed',403,{headers:{Origin:'https://evil.test'}}],['/same/A.mp4',416,{headers:{Range:'bytes=-1'}}],['/same/A.mp4',405,{method:'POST'}]])assert.equal((await get(path,options)).status,status);
+      const {hostname,port,host}=new URL(other);
+      const reply=await new Promise((resolve,reject)=>{let text='';const socket=connect(Number(port),hostname,()=>socket.end('GET // HTTP/1.1\\r\\nHost: '+host+'\\r\\nConnection: close\\r\\n\\r\\n'));socket.on('data',chunk=>{text+=chunk;}).on('end',()=>resolve(text)).on('error',reject);});
+      assert.match(reply,/^HTTP\\/1\\.1 404 /);
       const auth=await get('/auth/include/A.mp4',{method:'HEAD',headers:{Origin:base,Cookie:'m1010_fixture=allow'}});
       assert.equal(auth.status,200);assert.equal(auth.headers.get('access-control-allow-origin'),base);
       assert((await get('/seed')).headers.get('set-cookie'));
