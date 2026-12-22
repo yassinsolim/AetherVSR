@@ -1922,3 +1922,67 @@ sweep is permitted. MTKView provides the drawable; host-time display scheduling
 and bounded in-flight work preserve media identity. Protocol and current Apple
 documentation are recorded in docs/M13-PHASE2-PLAN.md. Apple system frameworks,
 no new external library and no copied Apple example implementation.
+
+## ADR-0063 - Asynchronous shader warm-up in the desktop player
+
+**Status:** accepted.
+
+`BaselineScaler` and `NeuralUpscaler` create their pipelines synchronously in
+`configure()`, which runs during playback. In Electron with an empty shader cache
+this stalled video presentation, and in half of the measured runs playback never
+recovered: `currentTime` stopped shortly after the neural stage started.
+
+The desktop session now compiles the same pipelines with
+`createRenderPipelineAsync` and `createComputePipelineAsync` first
+(`apps/desktop/gpu-warmup.ts`). It builds the video pipeline only after the
+baseline has compiled, and registers the neural stage only after the neural
+shaders have. Until then the original video, or the baseline, keeps playing. The
+stages still create their own pipelines, so output is unchanged.
+
+The warm-up duplicates the stages' pipeline descriptors instead of adding an
+asynchronous `configure()` to `Upscaler`. The extension bundle is frozen by hash
+with its qualification evidence, and the shared stages are part of it.
+`test/desktop-warmup.test.ts` fails if the descriptors diverge.
+
+Measured with a new Electron profile per run and the committed 720p60 H.264 clip
+(4.01 s) played once, observed for 6.5 s:
+
+| 8 cold runs each | Before | After |
+|---|---:|---:|
+| Playback never reached the end | 4 | 0 |
+| Longest gap between video-frame callbacks, per run | 517-567 ms | 34-534 ms |
+| Runs with a gap over 200 ms | 8 | 2 |
+| Dropped frames per run (`getVideoPlaybackQuality`) | 35-58 | 2-7 |
+
+Environment: RTX 5080, driver 621.47, Windows 10.0.26300, Electron 44.4.1
+(Chrome 152.0.7977.78), external-texture import, visible window, diagnostic build.
+Other processes held about 14.5 of 16.3 GB of video memory, and the NVIDIA driver
+cache was not cleared. The last "before" run and the first "after" run overlapped
+in time. The attached displays run at 239 Hz and 144 Hz; which one showed the
+window was not recorded. This is one machine, not a hardware qualification.
+
+Two things remain unexplained: why a cold stall could stop playback permanently,
+and the single gap of about 530 ms soon after the baseline appears that two
+"after" runs still had. Finishing the neural compile before showing the baseline
+did not remove that gap (2 of 12 runs), so the simpler order was kept.
+
+## ADR-0064 - Bounded enhancement recovery after a GPU fault
+
+**Status:** accepted. Replaces the "no automatic retry" behaviour described in
+section 23 of `docs/M11-REPORT.md`, which was qualified before this change.
+
+A lost GPU device (driver reset, sleep, GPU switch) ended enhancement until the
+user opened a file again. Changing the mode or pausing and playing did nothing.
+
+When a running device or the runtime driver fails, `DesktopSession` still releases
+every enhancement resource at once and the original keeps playing. It then
+rebuilds enhancement from a new adapter after 1 s and, if that also fails, after
+another 4 s. That is at most two attempts per loaded file; then it stays off as
+before. If the video is paused when the wait ends, the next play rebuilds it.
+
+Not retried: a first setup that fails, a source that exceeds the GPU's limits, and
+media errors. Those would fail the same way again.
+
+The bound is per file rather than per time window, so a fault that enhancement
+itself triggers cannot loop. The cost is that a third unrelated fault during one
+long file is not recovered. The browser extension is unchanged.

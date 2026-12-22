@@ -51,6 +51,12 @@ the committed [30 FPS](public/media/aethervsr-testclip-720p30-h264.mp4) and
 [60 FPS](public/media/aethervsr-testclip-720p60-h264.mp4) clips match the tested
 720p scope. [Desktop behavior and limits](docs/M11-REPORT.md).
 
+Volume, mute and quality are remembered between runs. Space plays or pauses unless
+a button or the quality list has focus. A source too large for the GPU's limits
+plays with the baseline, or without enhancement, and the status line says why.
+After a GPU device loss the original keeps playing while enhancement restarts, at
+most twice per file ([ADR-0064](DECISIONS.md)); the M11 report predates this.
+
 ### Native Metal Player
 
 Requires macOS 26 or newer and an Xcode toolchain with the macOS 26 SDK or newer.
