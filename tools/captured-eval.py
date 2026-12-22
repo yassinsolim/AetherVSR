@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import os
 import statistics as st
 import sys
@@ -60,7 +61,7 @@ def lanczos_2x(lr: torch.Tensor) -> torch.Tensor:
 
 
 def frame_distribution(values: list[float]) -> dict:
-    ordered = sorted(v for v in values if v != float("inf"))
+    ordered = sorted(values)
     if not ordered:
         return {}
     return {
@@ -162,7 +163,9 @@ def main() -> int:
             acc: dict[str, dict[str, list[float]]] = {
                 m: {"psnr": [], "ssim": []} for m in ("neural", "catmull_rom", "bilinear", "lanczos", "nearest")
             }
-            for name in masters:
+            scored: list[int] = []
+            excluded = 0
+            for index, name in enumerate(masters):
                 ref_path = os.path.join(master_dir, name)
                 lr_path = os.path.join(decoded_dir, name)
                 if not os.path.exists(lr_path):
@@ -177,30 +180,40 @@ def main() -> int:
                         "lanczos": lanczos_2x(lr.cpu()).to(args.device),
                         "nearest": F.interpolate(lr, scale_factor=2, mode="nearest").clamp(0, 1),
                     }
+                scores = {}
                 for key, out in outs.items():
                     if out.shape != ref.shape:
                         raise SystemExit(
                             f"geometry mismatch {clip['id']}/{condition}/{key}: "
                             f"{tuple(out.shape)} against {tuple(ref.shape)}"
                         )
-                    acc[key]["psnr"].append(psnr(out, ref))
-                    acc[key]["ssim"].append(ssim(out, ref))
+                    scores[key] = {"psnr": psnr(out, ref), "ssim": ssim(out, ref)}
+                # An exact match (a black frame) has infinite PSNR, which no mean
+                # can hold. Leave the frame out for every method, so the methods
+                # stay paired, and report how many were left out.
+                if any(math.isinf(s["psnr"]) for s in scores.values()):
+                    excluded += 1
+                    continue
+                scored.append(index)
+                for key, s in scores.items():
+                    acc[key]["psnr"].append(s["psnr"])
+                    acc[key]["ssim"].append(s["ssim"])
 
-            if not acc["neural"]["psnr"]:
+            if not scored:
+                print(f"  {clip['id'][:34]:<34} {condition:<13} no scorable frame "
+                      f"({excluded} with infinite PSNR)", file=sys.stderr)
                 continue
-            worst = min(range(len(acc["neural"]["psnr"])),
-                        key=lambda i: acc["neural"]["psnr"][i] - acc["catmull_rom"]["psnr"][i])
-            best = max(range(len(acc["neural"]["psnr"])),
-                       key=lambda i: acc["neural"]["psnr"][i] - acc["catmull_rom"]["psnr"][i])
+            deltas = [a - b for a, b in zip(acc["neural"]["psnr"], acc["catmull_rom"]["psnr"])]
             row["conditions"][condition] = {
                 m: {k: frame_distribution(v) for k, v in acc[m].items()} for m in acc
             }
             row["conditions"][condition]["clipMeanDiffVsCatmull"] = {
-                "psnr": st.fmean(a - b for a, b in zip(acc["neural"]["psnr"], acc["catmull_rom"]["psnr"])),
+                "psnr": st.fmean(deltas),
                 "ssim": st.fmean(a - b for a, b in zip(acc["neural"]["ssim"], acc["catmull_rom"]["ssim"])),
             }
-            row["conditions"][condition]["worstFrame"] = worst
-            row["conditions"][condition]["bestFrame"] = best
+            row["conditions"][condition]["worstFrame"] = scored[deltas.index(min(deltas))]
+            row["conditions"][condition]["bestFrame"] = scored[deltas.index(max(deltas))]
+            row["conditions"][condition]["framesExcludedInfinitePsnr"] = excluded
             print(
                 f"  {clip['id'][:34]:<34} {condition:<13} "
                 f"neural {row['conditions'][condition]['neural']['psnr']['mean']:6.3f}  "
@@ -209,6 +222,8 @@ def main() -> int:
                 file=sys.stderr,
             )
         per_clip.append(row)
+    if not any(row["conditions"] for row in per_clip):
+        raise SystemExit(f"no frame scored under {args.root} for conditions {conditions}")
 
     aggregate = {}
     for condition in conditions:
