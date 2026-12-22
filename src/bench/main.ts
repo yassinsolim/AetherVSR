@@ -290,10 +290,14 @@ function main(gpu: GpuContext): void {
     const filters: BaselineFilter[] = ['bilinear', 'catmull-rom'];
 
     const neural = new NeuralUpscaler(model);
-    const synthetic = await evaluateScalers(gpu.device, filters, { width: 2560, height: 1440 }, [
-      { label: `neural-C${model.features}D${model.depth}`, upscaler: neural },
-    ]);
-    neural.destroy();
+    let synthetic;
+    try {
+      synthetic = await evaluateScalers(gpu.device, filters, { width: 2560, height: 1440 }, [
+        { label: `neural-C${model.features}D${model.depth}`, upscaler: neural },
+      ]);
+    } finally {
+      neural.destroy();
+    }
 
     // Natural images, each scored on its own so per-image results are visible
     // and a single flattering picture cannot carry an average.
@@ -311,10 +315,14 @@ function main(gpu: GpuContext): void {
       const reference = ctx2d.getImageData(0, 0, bitmap.width, bitmap.height);
       bitmap.close();
       const nn = new NeuralUpscaler(model);
-      const scores = await evaluateAgainstReference(gpu.device, reference, filters, [
-        { label: `neural-C${model.features}D${model.depth}`, upscaler: nn },
-      ]);
-      nn.destroy();
+      let scores;
+      try {
+        scores = await evaluateAgainstReference(gpu.device, reference, filters, [
+          { label: `neural-C${model.features}D${model.depth}`, upscaler: nn },
+        ]);
+      } finally {
+        nn.destroy();
+      }
       perImage.push({ file: entry.file, licence: entry.licence, scores });
     }
     setStatus('quality evaluation complete');
