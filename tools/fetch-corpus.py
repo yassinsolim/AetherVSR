@@ -116,7 +116,9 @@ def main() -> int:
         if not ok:
             rejected["licence"] += 1
             continue
-        if min(info.get("width", 0), info.get("height", 0)) < args.min_side:
+        # The thumbnail is what gets saved, so it is what has to be large enough.
+        width, height = info.get("thumbwidth", info.get("width", 0)), info.get("thumbheight", info.get("height", 0))
+        if min(width, height) < args.min_side:
             rejected["small"] += 1
             continue
         url = info.get("thumburl") or info.get("url")
@@ -146,9 +148,9 @@ def main() -> int:
                 "file": name,
                 "title": title,
                 "source_url": url,
-                "descriptor_page": meta.get("DescriptionUrl", {}).get("value", ""),
-                "width": info.get("thumbwidth", info.get("width")),
-                "height": info.get("thumbheight", info.get("height")),
+                "descriptor_page": info.get("descriptionurl", ""),
+                "width": width,
+                "height": height,
                 "licence": licence,
                 "artist_html": meta.get("Artist", {}).get("value", ""),
                 "sha256": hashlib.sha256(blob).hexdigest(),

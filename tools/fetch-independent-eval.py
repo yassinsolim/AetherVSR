@@ -100,7 +100,9 @@ def training_fingerprints(corpus_dir: str, manifest_path: str) -> tuple[set[str]
         except Exception:  # noqa: BLE001
             missing += 1
     if missing:
-        print(f"  note: {missing} training images unreadable for perceptual hashing", file=sys.stderr)
+        # The manifest states that this check ran against the training corpus.
+        raise SystemExit(f"{missing} of {len(manifest['images'])} training images in {corpus_dir} are "
+                         "unreadable, so near-duplicates of them cannot be rejected")
     return hashes, urls, perceptual
 
 
