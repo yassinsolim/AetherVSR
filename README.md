@@ -340,11 +340,13 @@ playback, audio, source, seeking and controls: no page-owned node, style or medi
 attribute is modified, replaced or reparented; only extension-owned DOM is added
 and removed.
 
-The production extension payload remains byte-identical to the M13 Phase 2
-freeze: SHA256 `46cebd53b7665ce48772792d2ec2eb73057e915d93ef76374900f30a159ac551`.
-The unchanged 6,291-parameter C16D2 model SHA256 is
-`d76fae7a295cdcdaecb44e39f8c87ff68a59ca1e07fc7cfc347d252d3cad358a`.
-[Payload verification](results/m13-phase2-verification.json). This is a
+The production extension payload SHA256 is
+`754e6b8b585035d36bb89fe04f79cdde112673a8cf9bfecc7e0a6490fcf1e86b`. The recorded
+M10–M13 browser measurements used the earlier frozen payload
+`46cebd53b7665ce48772792d2ec2eb73057e915d93ef76374900f30a159ac551`
+([payload verification](results/m13-phase2-verification.json)) and have not been
+repeated since. The unchanged 6,291-parameter C16D2 model SHA256 is
+`d76fae7a295cdcdaecb44e39f8c87ff68a59ca1e07fc7cfc347d252d3cad358a`. This is a
 load-unpacked MVP, not store publication or broad player compatibility.
 
 ## Development Commands

@@ -109,6 +109,14 @@ const ZERO_QUALITY: PlaybackQuality = {
   corruptedVideoFrames: 0,
 };
 
+/** The upscaled output cannot be a texture on this device. */
+export class OutputSizeError extends Error {
+  constructor(source: Size, target: Size, limit: number) {
+    super(`${target.width}x${target.height} output for a ${source.width}x${source.height} source exceeds this device's ${limit} px texture limit.`);
+    this.name = 'OutputSizeError';
+  }
+}
+
 /**
  * Decoder counters accumulated since a baseline.
  *
@@ -152,6 +160,8 @@ export class VideoPipeline {
   /** Called once after a successfully submitted frame, even when GPU timing is unavailable. */
   onFrame: ((tick: FrameTick) => void) | null = null;
   onConfiguration: ((configuration: PipelineConfiguration) => void) | null = null;
+  /** Called before a source with new dimensions is configured. The observer may replace the stage. */
+  onSourceChange: ((source: Size) => void) | null = null;
   private readonly callbackLatency = new SampleWindow(SAMPLE_CAPACITY);
   private readonly decode = new SampleWindow(SAMPLE_CAPACITY);
 
@@ -364,6 +374,7 @@ export class VideoPipeline {
     this.onGpuSample = null;
     this.onFrame = null;
     this.onConfiguration = null;
+    this.onSourceChange = null;
     const errors: unknown[] = [];
     for (const cleanup of [
       () => this.source.destroy(),
@@ -443,11 +454,17 @@ export class VideoPipeline {
       return;
     }
     const sourceChanged = this.sourceSize.width !== source.width || this.sourceSize.height !== source.height;
-    if (sourceChanged) this.invalidateTiming();
+    if (sourceChanged) {
+      this.invalidateTiming();
+      this.onSourceChange?.({ width: source.width, height: source.height });
+      if (this.disposed) return;
+    }
     const configureStart = performance.now();
     const scale = this.upscaler.scaleFactor;
     const target: Size = { width: source.width * scale, height: source.height * scale };
     const format = this.gpu.capabilities.preferredCanvasFormat;
+    const textureLimit = this.gpu.capabilities.maxTextureDimension2D;
+    if (Math.max(target.width, target.height) > textureLimit) throw new OutputSizeError(source, target, textureLimit);
 
     this.target.configure(this.gpu.device, target, format);
     this.importer.configure(source);

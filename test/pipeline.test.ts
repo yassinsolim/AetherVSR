@@ -308,6 +308,36 @@ describe('VideoPipeline teardown', () => {
     expect(onFrame).not.toHaveBeenCalled();
   });
 
+  it('configures only the replacement stage when an observer reacts to a new source size', () => {
+    const { pipeline, upscaler, emit } = makeHarness();
+    emit();
+    const replacement = { ...upscaler, id: 'second', configure: vi.fn(), encode: vi.fn(), destroy: vi.fn() };
+    const sources: Size[] = [];
+    pipeline.onSourceChange = source => { sources.push(source); pipeline.setUpscaler(replacement); };
+    emit(makeTick(3840, 2160, 120));
+    emit(makeTick(3840, 2160, 140));
+    expect(sources).toEqual([{ width: 3840, height: 2160 }]);
+    expect(upscaler.configure).toHaveBeenCalledTimes(1);
+    expect(replacement.configure).toHaveBeenCalledTimes(1);
+    expect(replacement.encode).toHaveBeenCalledTimes(2);
+    expect(pipeline.error).toBeNull();
+  });
+
+  it('stops with a named error before configuring an output beyond the texture limit', () => {
+    const { pipeline, device, emit } = makeHarness(true, false, gpu => {
+      Object.assign(gpu.capabilities, { maxTextureDimension2D: 8192 });
+    });
+    emit(makeTick(4096, 2160));
+    expect(pipeline.error).toBeNull();
+    mocks.configureTarget.mockClear();
+    device.queue.submit.mockClear();
+    expect(() => emit(makeTick(5120, 2880, 120))).toThrow('10240x5760');
+    expect(pipeline.error).toMatchObject({ name: 'OutputSizeError', message: expect.stringContaining('10240x5760') as string });
+    expect(pipeline.running).toBe(false);
+    expect(mocks.configureTarget).not.toHaveBeenCalled();
+    expect(device.queue.submit).not.toHaveBeenCalled();
+  });
+
   it('marks disposal before cleanup reenters and attempts every cleanup despite failures', () => {
     const { pipeline, upscaler } = makeHarness();
     const error = new Error('source cleanup');

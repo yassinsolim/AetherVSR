@@ -65,10 +65,10 @@ export function watchDeviceFailures(
   const onUncaptured = (event: Event): void => {
     if (callback === null) return;
     // `GPUUncapturedErrorEvent` is not in every lib.dom; probe for the field.
-    const detail =
-      'error' in event && event.error instanceof GPUValidationError
-        ? `WebGPU validation error: ${event.error.message}`
-        : 'WebGPU uncaptured error (see console)';
+    const error = 'error' in event ? event.error : null;
+    const detail = typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
+      ? `WebGPU ${error instanceof GPUValidationError ? 'validation' : 'uncaptured'} error: ${error.message}`
+      : 'WebGPU uncaptured error (see console)';
     callback(detail);
   };
 

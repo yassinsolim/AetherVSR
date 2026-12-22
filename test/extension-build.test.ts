@@ -122,7 +122,7 @@ describe('built MV3 extension', () => {
     expect(content).not.toContain('presentationWatchdog');
     expect(content).not.toContain('__AETHERVSR_SUCCESSFUL_SUBMISSION__');
     expect(content).not.toContain('successfulFrameSubmission');
-    expect(provenance(production).bundleSha256).toBe('46cebd53b7665ce48772792d2ec2eb73057e915d93ef76374900f30a159ac551');
+    expect(provenance(production).bundleSha256).toBe('754e6b8b585035d36bb89fe04f79cdde112673a8cf9bfecc7e0a6490fcf1e86b');
     for (const name of ['content.js', 'service-worker.js', 'popup.js']) {
       const source = read(production, name).toString();
       for (const forbidden of ['sourceMappingURL', 'import.meta', '__AETHERVSR_TEST__', 'runtime-bench',

@@ -61,9 +61,12 @@ function quantile(values: readonly number[], fraction: number): number | null {
   return lower + (sorted[Math.ceil(position)]! - lower) * (position % 1);
 }
 
+const NO_TIMESTAMPS = 'usable GPU timestamps unavailable';
+
 export class RuntimeController {
   private mode: RuntimeMode;
   private available: boolean;
+  private unavailableReason = NO_TIMESTAMPS;
   private activity: { active: true } | { active: false; tier: RuntimeTier };
   private forced = false;
   private phase: Phase = { state: 'warmup', deadline: 2000 };
@@ -113,10 +116,11 @@ export class RuntimeController {
     });
   }
 
-  setAvailable(available: boolean, now: number): RuntimeSnapshot {
+  setAvailable(available: boolean, now: number, unavailableReason = NO_TIMESTAMPS): RuntimeSnapshot {
     return this.update(now, () => {
-      if (available === this.available) return;
+      if (available === this.available && (available || unavailableReason === this.unavailableReason)) return;
       this.available = available;
+      this.unavailableReason = unavailableReason;
       this.flush();
       this.reconcile();
     });
@@ -306,7 +310,7 @@ export class RuntimeController {
       this.reason = 'manual baseline intent';
     } else if (!this.available) {
       this.phase = { state: 'unavailable' };
-      this.reason = 'usable GPU timestamps unavailable';
+      this.reason = this.unavailableReason;
     } else if (this.forced) {
       if (this.phase.state !== 'fallback') this.fallback('forced fallback');
     } else if (this.phase.state === 'manual-baseline' || this.phase.state === 'unavailable') {

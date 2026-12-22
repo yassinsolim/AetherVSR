@@ -55,6 +55,7 @@ function createHarness(options: { mode?: RuntimeMode; timestamps?: boolean; visi
     onFrame: null as VideoPipeline['onFrame'],
     onConfiguration: null as VideoPipeline['onConfiguration'],
     onGpuSample: null as VideoPipeline['onGpuSample'],
+    onSourceChange: null as VideoPipeline['onSourceChange'],
     start: vi.fn(() => { pipeline.running = true; }),
     stop: vi.fn(() => { pipeline.running = false; }),
     invalidateTiming: vi.fn(() => { pipeline.timingGeneration++; }),
@@ -182,7 +183,7 @@ describe('RuntimeDriver', () => {
     expect(driver).toHaveProperty('listeners', []);
     expect(driver).toHaveProperty('factory', null);
     expect([driver.onChange, driver.onFrame, driver.onSample, driver.onConfigure]).toEqual([null, null, null, null]);
-    expect([pipeline.onFrame, pipeline.onGpuSample, pipeline.onConfiguration]).toEqual([null, null, null]);
+    expect([pipeline.onFrame, pipeline.onGpuSample, pipeline.onConfiguration, pipeline.onSourceChange]).toEqual([null, null, null, null]);
     expect(listeners.videoRemove.mock.calls).toEqual(listeners.videoAdd.mock.calls);
     expect(listeners.documentRemove.mock.calls).toEqual(listeners.documentAdd.mock.calls);
     expect(listeners.videoRemove).toHaveBeenCalledTimes(7);
@@ -767,5 +768,36 @@ describe('RuntimeDriver', () => {
     });
     expect(factory).not.toHaveBeenCalled();
     expect(pipeline.setUpscaler).not.toHaveBeenCalled();
+  });
+
+  it('keeps an oversized source on the baseline and leaves neural before a larger source is configured', () => {
+    const { driver, pipeline, video, factory, configure, frames, play } = createHarness();
+    const resize = (width: number, height: number) => {
+      Object.assign(video, { videoWidth: width, videoHeight: height });
+      pipeline.onSourceChange?.({ width, height });
+      const neural = pipeline.currentUpscaler.neural;
+      configure();
+      return neural;
+    };
+    driver.setNeuralFactory(factory, source => source.width > 1920 ? `${source.width} is too wide` : null);
+    resize(3840, 2160);
+    play();
+    driver.setMode('neural');
+    frames(100);
+    expect(factory).not.toHaveBeenCalled();
+    expect(driver.snapshot()).toMatchObject({ actualTier: 'baseline', running: true,
+      controller: { state: 'unavailable', reason: '3840 is too wide' } });
+
+    resize(1280, 720);
+    expect(driver.snapshot().controller).toMatchObject({ state: 'unavailable', reason: 'collecting source cadence' });
+    frames(100);
+    expect(driver.snapshot().actualTier).toBe('neural');
+    const oversized = pipeline.currentUpscaler;
+    expect(resize(3840, 2160)).toBe(false);
+    expect(oversized.destroy).toHaveBeenCalledTimes(1);
+    frames(100);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(driver.snapshot()).toMatchObject({ actualTier: 'baseline',
+      controller: { state: 'unavailable', reason: '3840 is too wide' } });
   });
 });
