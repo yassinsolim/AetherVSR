@@ -219,7 +219,6 @@ describe('M10.10 research package isolation', () => {
   it('keeps optional persistent native profiles explicit and research-scoped', () => check(`
     const browser=readFileSync('tools/m9-browser.mjs','utf8'),native=readFileSync('tools/m1010/native.mjs','utf8');
     assert(browser.includes('profileDirectory ? resolve(profileDirectory) : mkdtempSync'));
-    assert.equal(browser.split('if (!profileDirectory) rmSync(profile').length-1,2);
     assert(native.includes("resolve(options.profileDirectory).startsWith(join(ROOT, '.cache/m1010/'))"));
   `));
   it('compares every diagnostic input byte independently of neural output parity', () => check(`

@@ -214,9 +214,11 @@ export async function runCounterProbe(prefix) {
       await native.close(); native = null;
     }
   } finally { await native?.close(); await fixtures.close(); writeFileSync(`${prefix}.json`, JSON.stringify(report, null, 2), { flag: 'wx' }); }
+  return report;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   assert(process.argv.length === 3, 'Usage: node tools/m105-accounting.mjs .cache/m105/probe-N');
-  await runCounterProbe(resolve(process.argv[2]));
+  const report = await runCounterProbe(resolve(process.argv[2]));
+  if (report.results.some(row => row.verdict !== 'VALID')) process.exitCode = 1;
 }
