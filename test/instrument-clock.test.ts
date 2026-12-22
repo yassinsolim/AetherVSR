@@ -1,5 +1,8 @@
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+
+// Each test bundles and runs a child process that has its own 15 s limit, which the 5 s default would cut short.
+vi.setConfig({ testTimeout: 20_000 });
 
 const check = (body: string, host = false, control = false) => execFileSync(process.execPath, ['--input-type=module', '-e', `
   import assert from 'node:assert/strict';

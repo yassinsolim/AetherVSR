@@ -1,5 +1,8 @@
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+
+// Each test runs Node and often dozens of Git processes; starting them on Windows can exceed the 5 s default.
+vi.setConfig({ testTimeout: 20_000 });
 
 const check = (body: string): void => { execFileSync(process.execPath, ['--input-type=module', '-e', `
   import assert from 'node:assert/strict';
