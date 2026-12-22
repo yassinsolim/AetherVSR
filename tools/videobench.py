@@ -687,9 +687,9 @@ def ffmpeg_version_output() -> list[str]:
     return proc.stdout.strip().splitlines()
 
 
-def ffmpeg_run(args: list[str]) -> subprocess.CompletedProcess:
+def ffmpeg_run(args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
     cmd = [FFMPEG, "-y", "-loglevel", "error"] + args
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg failed ({' '.join(cmd)}):\n{proc.stderr}")
     return proc
@@ -822,18 +822,18 @@ def compare_sequences_psnr_ssim(
     count: int,
     fps: int,
 ) -> tuple[list[float], list[float]]:
+    distorted, reference = os.path.abspath(distorted_dir), os.path.abspath(reference_dir)
     tmp = tempfile.mkdtemp(prefix="vb_metrics_")
     try:
-        psnr_log = os.path.join(tmp, "psnr.log")
-        ssim_log = os.path.join(tmp, "ssim.log")
+        # Bare log names with `cwd`: a Windows drive colon ends a filter option.
         ffmpeg_run([
-            "-start_number", "0", "-framerate", str(fps), "-i", os.path.join(distorted_dir, "frame_%04d.png"),
-            "-start_number", "0", "-framerate", str(fps), "-i", os.path.join(reference_dir, "frame_%04d.png"),
-            "-lavfi", f"[0:v][1:v]psnr=stats_file={psnr_log};[0:v][1:v]ssim=stats_file={ssim_log}",
+            "-start_number", "0", "-framerate", str(fps), "-i", os.path.join(distorted, "frame_%04d.png"),
+            "-start_number", "0", "-framerate", str(fps), "-i", os.path.join(reference, "frame_%04d.png"),
+            "-lavfi", "[0:v][1:v]psnr=stats_file=psnr.log;[0:v][1:v]ssim=stats_file=ssim.log",
             "-f", "null", "-",
-        ])
-        psnr = parse_psnr_log(psnr_log)
-        ssim = parse_ssim_log(ssim_log)
+        ], cwd=tmp)
+        psnr = parse_psnr_log(os.path.join(tmp, "psnr.log"))
+        ssim = parse_ssim_log(os.path.join(tmp, "ssim.log"))
         assert_metric_count("PSNR", psnr, count)
         assert_metric_count("SSIM", ssim, count)
         return psnr, ssim
@@ -875,21 +875,21 @@ def compute_vmaf(distorted_dir: str, reference_dir: str, count: int, fps: int) -
     the RGB/full <-> BT.709/limited color contract. Both inputs undergo the
     same explicit conversion, so libvmaf never has to infer colorspace/range.
     """
+    distorted, reference = os.path.abspath(distorted_dir), os.path.abspath(reference_dir)
     tmp = tempfile.mkdtemp(prefix="vb_vmaf_")
     try:
-        log = os.path.join(tmp, "vmaf.json")
         graph = (
             f"[0:v]{VMAF_RGB_PC_TO_YUV709_TV_FILTER}[dist];"
             f"[1:v]{VMAF_RGB_PC_TO_YUV709_TV_FILTER}[ref];"
-            f"[dist][ref]libvmaf=log_path={log}:log_fmt=json"
+            f"[dist][ref]libvmaf=log_path=vmaf.json:log_fmt=json"
         )
         ffmpeg_run([
-            "-start_number", "0", "-framerate", str(fps), "-i", os.path.join(distorted_dir, "frame_%04d.png"),
-            "-start_number", "0", "-framerate", str(fps), "-i", os.path.join(reference_dir, "frame_%04d.png"),
+            "-start_number", "0", "-framerate", str(fps), "-i", os.path.join(distorted, "frame_%04d.png"),
+            "-start_number", "0", "-framerate", str(fps), "-i", os.path.join(reference, "frame_%04d.png"),
             "-lavfi", graph,
             "-f", "null", "-",
-        ])
-        with open(log) as fh:
+        ], cwd=tmp)
+        with open(os.path.join(tmp, "vmaf.json"), encoding="utf-8") as fh:
             data = json.load(fh)
         values = [float(frame["metrics"]["vmaf"]) for frame in data["frames"]]
         assert_metric_count("VMAF", values, count)
