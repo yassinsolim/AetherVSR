@@ -51,13 +51,12 @@ def score(model_path: str, which: str, profile: str, limit: int) -> dict:
 
 
 def stats(values: list[float]) -> dict:
-    if not values:
-        return {"mean": float("nan"), "std": float("nan"), "min": float("nan"), "max": float("nan"), "n": 0}
     return {
         "mean": statistics.fmean(values),
         # Sample standard deviation: these seeds are a sample of the training
-        # procedure's output, not the whole population of it.
-        "std": statistics.stdev(values) if len(values) > 1 else 0.0,
+        # procedure's output, not the whole population of it. One seed has no
+        # measurable spread; None says so, where 0.0 would claim no noise.
+        "std": statistics.stdev(values) if len(values) > 1 else None,
         "min": min(values),
         "max": max(values),
         "n": len(values),
@@ -151,10 +150,13 @@ def main() -> int:
             f"  {'mean':>6}{a['neuralPsnr']['mean']:>13.3f}{a['catmullPsnr']['mean']:>10.3f}"
             f"{a['deltaPsnrDb']['mean']:>+10.3f}{a['deltaSsim']['mean']:>+9.4f}"
         )
-        print(
-            f"  {'std':>6}{a['neuralPsnr']['std']:>13.3f}{'':>10}"
-            f"{a['deltaPsnrDb']['std']:>10.3f}{a['deltaSsim']['std']:>9.4f}"
-        )
+        if a["neuralPsnr"]["std"] is None:
+            print(f"  {'std':>6}  not measured (one run)")
+        else:
+            print(
+                f"  {'std':>6}{a['neuralPsnr']['std']:>13.3f}{'':>10}"
+                f"{a['deltaPsnrDb']['std']:>10.3f}{a['deltaSsim']['std']:>9.4f}"
+            )
         print(
             f"  {'range':>6}{a['neuralPsnr']['min']:>13.3f}..{a['neuralPsnr']['max']:.3f}\n"
         )
