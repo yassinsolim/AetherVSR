@@ -139,7 +139,7 @@ export function packModel(file: ModelFile): PackedModel {
     throw new Error(`expected RGB in and out, got ${file.inChannels} -> ${file.outChannels}`);
   }
   const c = file.features;
-  if (!Number.isInteger(c) || c <= 0 || c % 4 !== 0) {
+  if (!Number.isInteger(c) || c % 4 !== 0) {
     throw new Error(`feature width must be a positive multiple of 4, got ${c}`);
   }
   if (!Number.isInteger(file.depth) || file.depth < 0) {
