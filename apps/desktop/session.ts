@@ -10,6 +10,10 @@ import { warmBaseline, warmNeural } from './gpu-warmup.js';
 import { neuralLimit, outputLimit } from './source-limits.js';
 
 export type DesktopState = 'empty' | 'ready' | 'playing' | 'paused' | 'unavailable' | 'error' | 'disposed';
+
+/** Waits before rebuilding enhancement after a GPU fault. Its length bounds the attempts per loaded file (ADR-0064). */
+const RECOVERY_DELAYS_MS = [1000, 4000] as const;
+
 export type DesktopSnapshot = ReturnType<DesktopSession['snapshot']>;
 
 export interface DesktopSessionOptions {
@@ -36,6 +40,8 @@ export class DesktopSession {
   private hasPlayed = false;
   private changingSource = false;
   private enhancementFailed = false;
+  private recoveries = 0;
+  private recovery: ReturnType<typeof setTimeout> | undefined;
   private error: string | null = null;
   private observerError: string | null = null;
   private neuralIssue: string | null = null;
@@ -74,6 +80,7 @@ export class DesktopSession {
     this.revokeUrl();
     this.hasPlayed = false;
     this.enhancementFailed = false;
+    this.recoveries = 0;
     this.capabilities = null;
     this.error = null;
     this.name = file.name;
@@ -209,7 +216,7 @@ export class DesktopSession {
       const tooLarge = outputLimit(source, gpu.device.limits);
       if (tooLarge !== null) { this.failEnhancement(tooLarge); return; }
       this.unwatch = watchDeviceFailures(gpu.device, message => {
-        if (this.current(operation.generation) && this.gpuContext === gpu) this.failEnhancement(message);
+        if (this.current(operation.generation) && this.gpuContext === gpu) this.failEnhancement(message, true);
       });
       const sourceKind = gpu.capabilities.externalTexture && !this.options.forceCopy ? 'external' : 'sampled';
       const format = gpu.capabilities.preferredCanvasFormat;
@@ -231,7 +238,7 @@ export class DesktopSession {
       let tier = driver.snapshot().controller.tier;
       driver.onChange = state => {
         if (!this.currentRuntime(driver, operation.generation)) return;
-        if (state.state === 'failed') { this.failEnhancement(state.reason); return; }
+        if (state.state === 'failed') { this.failEnhancement(state.reason, true); return; }
         if (state.tier !== tier) { tier = state.tier; this.hide(); }
         const next = `${state.state}:${state.tier}:${state.mode}`;
         if (next !== signature) { signature = next; this.notifySoon(); }
@@ -253,7 +260,8 @@ export class DesktopSession {
         this.notify();
       });
     } catch (error) {
-      if (current()) this.failEnhancement(String(error));
+      // A first setup that fails will fail again; one that follows a fault may just be early.
+      if (current()) this.failEnhancement(String(error), this.recoveries > 0);
     } finally {
       if (this.setup === operation) { this.setup = null; this.notify(); }
     }
@@ -301,15 +309,32 @@ export class DesktopSession {
     this.notify();
   }
 
-  private failEnhancement(message: string): void {
+  private failEnhancement(message: string, retry = false): void {
+    this.releaseEnhancement();
     this.enhancementFailed = true;
     this.error = message;
-    this.releaseEnhancement();
+    const delay = retry ? RECOVERY_DELAYS_MS[this.recoveries] : undefined;
+    if (delay !== undefined) {
+      this.recoveries++;
+      this.recovery = setTimeout(() => {
+        this.recovery = undefined;
+        this.enhancementFailed = false;
+        this.error = null;
+        // When paused, the next 'playing' event rebuilds it.
+        if (!this.video.paused) void this.ensureGpu();
+        this.notify();
+      }, delay);
+    }
     this.notify();
   }
 
   private releaseEnhancement(): void {
     this.setup = null;
+    if (this.recovery !== undefined) {
+      clearTimeout(this.recovery);
+      this.recovery = undefined;
+      this.enhancementFailed = false;
+    }
     this.neuralIssue = null;
     const driver = this.driver, pipeline = this.pipeline, gpu = this.gpuContext, unwatch = this.unwatch;
     this.driver = null;
@@ -360,6 +385,7 @@ export class DesktopSession {
       ready: this.ready,
       error: this.error ?? this.video.error?.message ?? null,
       neuralIssue: this.neuralIssue,
+      recovering: this.recovery !== undefined,
       video: { time: this.video.currentTime, duration: Number.isFinite(this.video.duration) ? this.video.duration : null,
         width: this.video.videoWidth, height: this.video.videoHeight, paused: this.video.paused,
         muted: this.video.muted, volume: this.video.volume, rate: this.video.playbackRate,

@@ -254,7 +254,8 @@ export async function runJourneys(directory = '.cache/m11/journeys-01', parityPa
       await page.evaluate(() => window.m11Desktop.session().gpu.device.destroy()); await wait(() => window.m11Desktop.session().snapshot().state === 'unavailable' && window.m11Desktop.canvas.hidden);
       active.failed = await snap(); assert(!active.failed.session.video.paused && active.failed.session.resources.drivers === 0);
       assert.equal(active.failed.session.resources.devices, 0); assert.equal(active.failed.session.resources.pipelines, 0);
-      active.noRetry = await quiet(false, 1000, true); const after = await snap(); assert(after.session.video.time > active.failed.session.video.time); return after;
+      active.releasedUntilRetry = await quiet(false, 500, true); await wait(() => !window.m11Desktop.session().snapshot().recovering);
+      const after = await ready(); assert(after.session.video.time > active.failed.session.video.time); return after;
     });
     await attempt('recover', async () => { await file(0); await page.locator('#play').click(); return ready('neural'); });
     await attempt('security', async () => {

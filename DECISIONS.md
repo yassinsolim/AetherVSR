@@ -1958,9 +1958,31 @@ Environment: RTX 5080, driver 621.47, Windows 10.0.26300, Electron 44.4.1
 (Chrome 152.0.7977.78), external-texture import, visible window, diagnostic build.
 Other processes held about 14.5 of 16.3 GB of video memory, and the NVIDIA driver
 cache was not cleared. The last "before" run and the first "after" run overlapped
-in time. This is one machine, not a hardware qualification.
+in time. The attached displays run at 239 Hz and 144 Hz; which one showed the
+window was not recorded. This is one machine, not a hardware qualification.
 
 Two things remain unexplained: why a cold stall could stop playback permanently,
 and the single gap of about 530 ms soon after the baseline appears that two
 "after" runs still had. Finishing the neural compile before showing the baseline
 did not remove that gap (2 of 12 runs), so the simpler order was kept.
+
+## ADR-0064 - Bounded enhancement recovery after a GPU fault
+
+**Status:** accepted. Replaces the "no automatic retry" behaviour described in
+section 23 of `docs/M11-REPORT.md`, which was qualified before this change.
+
+A lost GPU device (driver reset, sleep, GPU switch) ended enhancement until the
+user opened a file again. Changing the mode or pausing and playing did nothing.
+
+When a running device or the runtime driver fails, `DesktopSession` still releases
+every enhancement resource at once and the original keeps playing. It then
+rebuilds enhancement from a new adapter after 1 s and, if that also fails, after
+another 4 s. That is at most two attempts per loaded file; then it stays off as
+before. If the video is paused when the wait ends, the next play rebuilds it.
+
+Not retried: a first setup that fails, a source that exceeds the GPU's limits, and
+media errors. Those would fail the same way again.
+
+The bound is per file rather than per time window, so a fault that enhancement
+itself triggers cannot loop. The cost is that a third unrelated fault during one
+long file is not recovered. The browser extension is unchanged.

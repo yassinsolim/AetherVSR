@@ -74,7 +74,11 @@ function check(source: string) {
     };
     const model=Object.freeze({identity:'immutable production',features:16});
     const document=new Target();document.visibilityState='visible';
+    // Timeouts never fire by themselves: a test calls elapse() to run the pending ones and get their delays.
+    const timeouts=new Map();let nextTimeout=0;
+    const elapse=()=>{const due=[...timeouts.values()];timeouts.clear();return due.map(({callback,delay})=>{callback();return delay})};
     const context={platform,document,queueMicrotask,performance:{now:()=>now},
+      setTimeout:(callback,delay)=>{timeouts.set(++nextTimeout,{callback,delay});return nextTimeout},clearTimeout:id=>timeouts.delete(id),
       setInterval:callback=>{intervals.add(callback);return callback},clearInterval:callback=>intervals.delete(callback),
       URL:{createObjectURL:file=>{const url='blob:local/'+(++nextUrl);urls.add(url);events.push(['create',file.name]);return url},
         revokeObjectURL:url=>{assert(urls.delete(url));events.push(['revoke',url])}}};
@@ -275,7 +279,7 @@ describe('DesktopSession local media ownership', () => {
     session.destroy();assertReleased();assert.throws(()=>session.load({name:'late.mp4'}));await assert.rejects(session.play());
   `));
 
-  it.each(['pending', 'attached'])('fails closed on device faults while %s without pausing native audio or retrying', phase => check(`
+  it.each(['pending', 'attached'])('releases enhancement on device faults while %s without pausing native audio', phase => check(`
     const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});metadata();
     const playing=session.play();await flush();const gpu=makeGpu();requests[0].resolve(gpu);await flush();
     ${phase === 'attached' ? 'modelRequests[0].resolve(model);await playing;pipelines[0].frame();' : ''}
@@ -283,10 +287,61 @@ describe('DesktopSession local media ownership', () => {
     fault('device lost');assert.equal(canvas.hidden,true);assert.equal(video.paused,false);assert.equal(urls.size,1);
     assert.equal(events.filter(event=>event[0]==='pause').length,pauses);assert.equal(gpu.device.destroyed,1);
     assert.equal(session.snapshot().state,'unavailable');assert.match(session.snapshot().error,/device lost/);
+    assert.equal(session.snapshot().recovering,true);
     modelRequests[0].resolve(model);await playing;await session.play();session.setMode('neural');assert.equal(acquisitions,1);
     session.load({name:'fresh.mp4'});metadata();await finishSetup(session,session.play());
     fault('obsolete fault');assert.equal(session.snapshot().error,null);assert.equal(acquisitions,2);
+    assert.deepEqual(elapse(),[]);session.destroy();assertReleased();
+  `));
+
+  it('rebuilds enhancement after a fault, then fails closed after two attempts per file', () => check(`
+    const {session,gpu}=await started();session.setMode('neural');pipelines[0].frame();
+    const recover=async delay=>{
+      assert.equal(session.snapshot().recovering,true);assert.deepEqual(elapse(),[delay]);
+      assert.equal(session.snapshot().recovering,false);assert.equal(session.snapshot().error,null);
+      return finishSetup(session,Promise.resolve());
+    };
+    watchers.get(gpu.device)('device lost');const second=await recover(1000);await flush();
+    pipelines[1].frame();assert.equal(canvas.hidden,false);assert.equal(session.snapshot().state,'playing');
+    assert.equal(session.runtime.snapshot().controller.mode,'neural');
+    watchers.get(second.device)('device lost');const third=await recover(4000);await flush();
+    watchers.get(third.device)('lost for good');
+    assert.equal(session.snapshot().recovering,false);assert.deepEqual(elapse(),[]);assert.equal(devices.size,0);
+    assert.equal(session.snapshot().state,'unavailable');assert.match(session.snapshot().error,/lost for good/);
+    session.pause();await session.play();assert.equal(acquisitions,3);assert.equal(video.paused,false);
+    session.load({name:'fresh.mp4'});metadata();const fresh=await finishSetup(session,session.play());
+    watchers.get(fresh.device)('device lost');assert.equal(session.snapshot().recovering,true);
+    session.destroy();assert.equal(timeouts.size,0);assertReleased();
+  `));
+
+  it('keeps trying when the first rebuild after a fault cannot get a device', () => check(`
+    const {session,gpu}=await started();watchers.get(gpu.device)('device lost');elapse();
+    requests[1].reject(Error('no adapter'));await flush();
+    assert.equal(session.snapshot().recovering,true);assert.deepEqual(elapse(),[4000]);
+    await finishSetup(session,Promise.resolve());await flush();pipelines.at(-1).frame();assert.equal(canvas.hidden,false);
     session.destroy();assertReleased();
+  `));
+
+  it('waits for playback to rebuild when the fault recovers while paused', () => check(`
+    const {session,gpu}=await started();session.pause();watchers.get(gpu.device)('device lost');elapse();
+    assert.equal(acquisitions,1);assert.equal(session.snapshot().state,'paused');
+    await finishSetup(session,session.play());assert.equal(acquisitions,2);assert.equal(pipelines.length,2);
+    session.destroy();assertReleased();
+  `));
+
+  it('does not retry enhancement after a native media error', () => check(`
+    const {session,gpu}=await started();watchers.get(gpu.device)('device lost');
+    video.error={code:3,message:'decode failure'};video.dispatchEvent(new Event('error'));
+    assert.equal(session.snapshot().recovering,false);assert.equal(timeouts.size,0);assert.equal(session.snapshot().state,'error');
+    session.destroy();assertReleased();
+  `));
+
+  it('lets a later play rebuild enhancement when a rejected play cancelled the retry', () => check(`
+    const {session,gpu}=await started();session.pause();watchers.get(gpu.device)('device lost');
+    video.play=()=>Promise.reject(Error('denied'));await assert.rejects(session.play(),/denied/);
+    assert.equal(timeouts.size,0);assert.equal(session.snapshot().state,'error');
+    video.play=Video.prototype.play;await finishSetup(session,session.play());
+    assert.equal(acquisitions,2);assert.equal(session.snapshot().error,null);session.destroy();assertReleased();
   `));
 
   it.each(['acquire', 'model'])('keeps the original playable after a current %s failure', phase => check(`
