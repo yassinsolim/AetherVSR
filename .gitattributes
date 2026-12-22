@@ -1,0 +1,3 @@
+# Builds are pinned by SHA-256, so check text out with the committed line endings
+# even when core.autocrlf is on (the Git for Windows default).
+* text=auto eol=lf
