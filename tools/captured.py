@@ -249,6 +249,7 @@ def main() -> int:
         source = os.path.join(args.root, "sources", clip["source_file"])
         if not os.path.exists(source):
             print(f"  missing source for {clip['id']}: {source}", file=sys.stderr)
+            skipped.append({"id": clip["id"], "reason": f"missing source {clip['source_file']}"})
             continue
 
         clip_root = os.path.join(args.root, "clips", clip["id"])
@@ -337,7 +338,7 @@ def main() -> int:
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=1)
     print(f"wrote {out_path} ({len(prepared)} clips prepared, {len(skipped)} skipped)", file=sys.stderr)
-    return 0
+    return 1 if skipped or not prepared else 0
 
 
 if __name__ == "__main__":
