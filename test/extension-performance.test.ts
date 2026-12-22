@@ -4,6 +4,10 @@ import { execFileSync } from 'node:child_process';
 function check(source: string): void {
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
+    import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+    import { tmpdir } from 'node:os';
+    import { join } from 'node:path';
+    import { mock } from 'node:test';
     import { Script, createContext } from 'node:vm';
     import { parseCases, quantile, distribution, counterDelta, windowRate,
       installVideoObserver, installRuntimeRecorder, summarizeCapture, validateCapture, windowSummary } from './tools/m10-performance.mjs';
@@ -13,7 +17,7 @@ function check(source: string): void {
     import { playerCommand } from './tools/m10-sites.mjs';
     import { validateOldShutdown } from './tools/m105-reload.mjs';
     import { parseFinalCases, deliveryGates } from './tools/m105-final.mjs';
-    import { workerRuntimeIdentity } from './tools/m10-browser.mjs';
+    import { listBuildFiles, OperationTimeout, until, workerRuntimeIdentity } from './tools/m10-browser.mjs';
     import { COST_ORDER, compareCosts, costBounds, costCases, profileProofReads, profileLiveProof } from './tools/m107-performance.mjs';
     import { transitionVerdict, summarizePresentation, geometryOracleSource, installGeometryOracle, TRANSITIONS } from './tools/m107-presentation.mjs';
     ${source}
@@ -21,6 +25,32 @@ function check(source: string): void {
   `], { cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 15000 });
   expect(output.trim()).toBe('checked without browser');
 }
+
+describe('browser harness helpers', () => {
+  // The runners abort the whole run on OperationTimeout and record an ordinary
+  // failure otherwise, so a condition that never held must not look like a hang.
+  it('separates a condition that never held from a read that never returned', () => check(`
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const failure = async operation => {
+      let error;
+      operation.catch(reason => { error = reason; });
+      for (let elapsed = 0; elapsed < 5000 && !error; elapsed += 10) { mock.timers.tick(10); await new Promise(setImmediate); }
+      return error;
+    };
+    const slow = await failure(until(() => new Promise(resolve => setTimeout(resolve, 60, 'paused')), value => value === 'playing', 200));
+    assert(!(slow instanceof OperationTimeout), String(slow)); assert.match(String(slow), /Condition timed out: "paused"/);
+    assert(await failure(until(() => new Promise(() => {}), Boolean, 200)) instanceof OperationTimeout);
+  `));
+
+  it('names nested build files with forward slashes on every platform', () => check(`
+    const directory = mkdtempSync(join(tmpdir(), 'aethervsr-build-'));
+    try {
+      mkdirSync(join(directory, 'models'));
+      for (const name of ['manifest.json', 'models/production.json']) writeFileSync(join(directory, name), '{}');
+      assert.deepEqual(listBuildFiles(directory), ['manifest.json', 'models/production.json']);
+    } finally { rmSync(directory, { recursive: true }); }
+  `));
+});
 
 const fixture = `
   let clock = 0, nextTimer = 0, nextFrame = 0, pausedAt = null, stoppedAt = null, inactiveMs = 0, snapshots = 0;

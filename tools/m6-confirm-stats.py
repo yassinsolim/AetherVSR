@@ -55,13 +55,15 @@ def paired(values: list[float]) -> dict:
             1 for _ in range(BOOTSTRAP)
             if abs(st.fmean(v * rnd2.choice((1, -1)) for v in values)) >= abs(mean) - 1e-12
         )
-        p = hits / BOOTSTRAP
+        # The observed assignment is one of the possible ones, so it counts
+        # too: a sampled test cannot support p = 0.
+        p = (hits + 1) / (BOOTSTRAP + 1)
         exact = False
     return {
         "clips": n, "mean": mean, "median": st.median(values),
         "ci95": [lo, hi], "wins": sum(1 for v in values if v > 0),
         "permutationP": p, "permutationExact": exact,
-        "smallestAttainableP": 2 ** (1 - n) if exact else 1 / BOOTSTRAP,
+        "smallestAttainableP": 2 ** (1 - n) if exact else 1 / (BOOTSTRAP + 1),
     }
 
 
@@ -85,10 +87,12 @@ def main() -> int:
     with open(args.validation, encoding="utf-8") as fh:
         data = json.load(fh)
     models = data["models"]
-    if args.candidate not in models:
-        raise SystemExit(f"{args.candidate!r} not in {sorted(models)}")
-    cand = models[args.candidate]["perCell"]
+    for name in (args.candidate, args.baseline):
+        if name and name not in models:
+            raise SystemExit(f"{name!r} not in {sorted(models)}")
     tiers = [int(t) for t in args.tiers.split(",") if t.strip()]
+    # Restricted here so that every pooled figure covers the requested tiers.
+    cand = [c for c in models[args.candidate]["perCell"] if c["crf"] in tiers]
 
     report = {
         "schema": "aethervsr.m6-confirm-stats/1",
@@ -127,7 +131,7 @@ def main() -> int:
     report["negativeCategoryTierCells"] = negatives
     report["allCategoryTierCellsPositive"] = not negatives
 
-    if args.baseline and args.baseline in models:
+    if args.baseline:
         base = {(c["clip"], c["crf"]): c["delta"] for c in models[args.baseline]["perCell"]}
         diffs = [{**c, "delta": c["delta"] - base[(c["clip"], c["crf"])]}
                  for c in cand if (c["clip"], c["crf"]) in base]

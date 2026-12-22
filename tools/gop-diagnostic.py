@@ -233,6 +233,7 @@ def main() -> int:
             "gop": "ref=3 mixed_ref=1 bframes=3 weightp=2 keyint=48 rc_lookahead=40 rc=crf mbtree=1 crf=34.0",
         },
         "model": os.path.basename(args.model),
+        "workRoot": args.work,
         "structures": STRUCTURES,
         "encodeEvidence": structure_evidence,
         "perClip": rows,

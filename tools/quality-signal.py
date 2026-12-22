@@ -107,22 +107,25 @@ def main() -> int:
     ap.add_argument("--out", default="results/quality-signal.json")
     args = ap.parse_args()
 
-    model, _ = load_model(args.model)
-    model.eval()
     with open(args.curve, encoding="utf-8") as fh:
         curve = json.load(fh)
+    # Reports written before `workRoot` was recorded used the default folder.
+    work = curve.get("workRoot", "data/captured/gopdiag")
+    cells = [(rec["clip"], rec["crf"], os.path.join(work, rec["clip"], f"gop_crf{rec['crf']}", "decoded"))
+             for rec in curve["perClip"] if rec["structure"] == "gop"]
+    if not cells:
+        raise SystemExit(f"{args.curve} has no gop cells")
+    absent = [dec for _, _, dec in cells if not os.path.isdir(dec)]
+    if absent:
+        raise SystemExit(f"{len(absent)} of {len(cells)} decoded folders are missing, first: {absent[0]}")
+
+    model, _ = load_model(args.model)
+    model.eval()
     with open(os.path.join(args.root, "prepared.json"), encoding="utf-8") as fh:
         prepared = {c["id"]: c for c in json.load(fh)["clips"]}
 
     rows: list[dict] = []
-    for rec in curve["perClip"]:
-        if rec["structure"] != "gop":
-            continue
-        cid, crf = rec["clip"], rec["crf"]
-        dec = os.path.join(curve.get("workRoot", "data/captured/gopdiag"),
-                           cid, f"gop_crf{crf}", "decoded")
-        if not os.path.isdir(dec):
-            continue
+    for cid, crf, dec in cells:
         master = os.path.join(args.root, "clips", cid, "master")
         names = sorted(n for n in os.listdir(dec) if n.endswith(".png"))[:6]
         sig = {"gradientEnergy": [], "highFreqEnergy": [], "blockiness": [], "lumaVariance": []}
@@ -141,7 +144,7 @@ def main() -> int:
                     neural = model(lr).clamp(0, 1)
                 deltas.append(psnr(neural, hr) - psnr(catmull_rom_2x(lr), hr))
         if not deltas:
-            continue
+            raise SystemExit(f"{cid} crf{crf}: no master frame matches the decoded frames")
         rows.append({
             "clip": cid, "category": prepared.get(cid, {}).get("category", "?"), "crf": crf,
             "delta": st.fmean(deltas),

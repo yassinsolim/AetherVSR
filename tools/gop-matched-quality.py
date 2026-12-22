@@ -58,6 +58,8 @@ def main() -> int:
     crfs = [int(c) for c in args.crfs.split(",") if c.strip()]
     all_i = curve(summary, "all_i", crfs)
     gop = curve(summary, "gop", crfs)
+    if not all_i or not gop:
+        raise SystemExit(f"{args.diagnostic} has no all_i or no gop cells at CRF {args.crfs}")
 
     lo = max(all_i[0][0], gop[0][0])
     hi = min(all_i[-1][0], gop[-1][0])
@@ -72,6 +74,30 @@ def main() -> int:
         matched.append({"inputPsnr": x, "allIDelta": y, "gopDelta": g, "gopMinusAllI": g - y})
 
     easier = sum(1 for m in matched if m["gopMinusAllI"] > 0)
+    harder = sum(1 for m in matched if m["gopMinusAllI"] < 0)
+    where = f"matched points between {lo:.2f} and {hi:.2f} dB input PSNR."
+    if not matched:
+        answer = "Not measured: no all-I point lies inside the range where both curves were measured."
+    elif easier == len(matched):
+        answer = f"No, over the measured overlap: GOP input is easier at {easier}/{len(matched)} {where}"
+    elif harder == len(matched):
+        answer = f"Yes, over the measured overlap: GOP input is harder at {harder}/{len(matched)} {where}"
+    else:
+        answer = (f"Mixed, over the measured overlap: GOP input is easier at {easier}/{len(matched)} "
+                  f"and harder at {harder}/{len(matched)} {where}")
+
+    below = sum(1 for x, _ in all_i if x < gop[0][0])
+    above = sum(1 for x, _ in all_i if x > gop[-1][0])
+    limits = []
+    if below:
+        limits.append(f"{below} all-I point(s) fall below the GOP curve's measured floor "
+                      f"({gop[0][0]:.2f} dB) and are excluded. The comparison therefore says "
+                      f"nothing about the very lowest input qualities, which is where a "
+                      f"CRF 38-and-beyond regime would sit.")
+    if above:
+        limits.append(f"{above} all-I point(s) lie above the GOP curve's measured ceiling "
+                      f"({gop[-1][0]:.2f} dB) and are excluded, so the comparison says nothing "
+                      f"about input qualities above it.")
     report = {
         "schema": "aethervsr.gop-matched-quality/2",
         "question": "At equal delivered input quality, is GOP-compressed input harder for the model than all-I?",
@@ -80,12 +106,8 @@ def main() -> int:
                    "reported as excluded rather than extrapolated."),
         "measuredRange": {"allI": [all_i[0][0], all_i[-1][0]], "gop": [gop[0][0], gop[-1][0]],
                           "overlap": [lo, hi]},
-        "answer": (f"No, over the measured overlap: GOP input is easier at {easier}/{len(matched)} "
-                   f"matched points between {lo:.2f} and {hi:.2f} dB input PSNR."),
-        "limitation": (f"{len(excluded)} all-I point(s) fall below the GOP curve's measured floor "
-                       f"({gop[0][0]:.2f} dB) and are excluded. The comparison therefore says "
-                       f"nothing about the very lowest input qualities, which is where a "
-                       f"CRF 38-and-beyond regime would sit."),
+        "answer": answer,
+        "limitation": " ".join(limits) or "No all-I point is excluded.",
         "matched": matched,
         "excluded": excluded,
     }

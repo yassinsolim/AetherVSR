@@ -56,7 +56,8 @@ def welch(a: list[float], b: list[float]) -> tuple[float, float, float]:
     va, vb = st.variance(a), st.variance(b)
     se = math.sqrt(va / na + vb / nb)
     if se == 0:
-        return float("inf"), 0.0, float("inf")
+        same = st.fmean(a) == st.fmean(b)
+        return (0.0, 1.0, float("inf")) if same else (float("inf"), 0.0, float("inf"))
     t = (st.fmean(a) - st.fmean(b)) / se
     df = (va / na + vb / nb) ** 2 / ((va / na) ** 2 / (na - 1) + (vb / nb) ** 2 / (nb - 1))
     # Two-sided p from the t distribution via the regularised incomplete beta.
@@ -71,6 +72,10 @@ def _betainc(a: float, b: float, x: float) -> float:
         return 0.0
     if x >= 1:
         return 1.0
+    if x > (a + 1) / (a + b + 2):
+        # The fraction converges slowly here and 200 terms are not enough, so
+        # use the symmetry I_x(a, b) = 1 - I_{1-x}(b, a).
+        return 1.0 - _betainc(b, a, 1.0 - x)
     lbeta = math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b)
     front = math.exp(math.log(x) * a + math.log(1 - x) * b - lbeta) / a
     f, c, d = 1.0, 1.0, 0.0
@@ -105,7 +110,9 @@ def permutation(a: list[float], b: list[float]) -> tuple[float, int, float]:
         total += 1
         if abs(st.fmean(left) - st.fmean(right)) >= observed - 1e-12:
             count += 1
-    return count / total, total, 2.0 / total
+    # With equal arms, swapping the two groups gives the same statistic, so the
+    # observed split is always counted twice. With unequal arms it is not.
+    return count / total, total, (2.0 if n == len(b) else 1.0) / total
 
 
 def main() -> int:
@@ -132,7 +139,7 @@ def main() -> int:
         "arms": {la: [os.path.basename(m) for m in ma], lb: [os.path.basename(m) for m in mb]},
         "note": (
             f"Exact permutation floor for {len(ma)} vs {len(mb)} is "
-            f"2/C({len(ma)+len(mb)},{len(ma)}) - no comparison at this sample size can "
+            f"{2 if len(ma) == len(mb) else 1}/C({len(ma)+len(mb)},{len(ma)}) - no comparison at this sample size can "
             "report a smaller two-sided p, however large the difference in means looks."
         ),
         "profiles": {},
