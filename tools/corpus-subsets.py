@@ -166,10 +166,9 @@ def main() -> int:
     with open(args.manifest, encoding="utf-8") as fh:
         manifest = json.load(fh)
     clips = manifest["clips"]
-    scales = [int(s) for s in args.scales.split(",") if s.strip()]
-    scales = [s for s in scales if s <= len(clips)]
-    if len(clips) not in scales:
-        scales.append(len(clips))
+    scales = {int(s) for s in args.scales.split(",") if s.strip()}
+    # Ascending, because the nesting check below compares each scale with the next.
+    scales = sorted({s for s in scales if s <= len(clips)} | {len(clips)})
 
     order = balanced_order(clips, args.seed)
     subsets = {f"N{n}": [c["id"] for c in order[:n]] for n in scales}

@@ -421,6 +421,16 @@ def main() -> int:
             "refusing to run (this evaluation must stay confined to the frozen set)."
         )
 
+    # The oracle takes hours, so a condition that was never prepared is refused
+    # before it runs. A condition missing for some clips would be averaged over
+    # fewer clips than the report claims.
+    conditions = [c.strip() for c in args.conditions.split(",") if c.strip()]
+    for condition in conditions:
+        absent = [c for c in sorted(clip_ids)
+                  if not os.path.isdir(os.path.join(args.root, "clips", c, "decoded", condition))]
+        if absent:
+            raise SystemExit(f"condition {condition!r} is not prepared for {', '.join(absent)}")
+
     neural, neural_payload = load_model(args.model)
     neural = neural.to("cpu")
     neural_params = sum(p.numel() for p in neural.parameters())
@@ -429,7 +439,6 @@ def main() -> int:
     oracle_params = sum(p.numel() for p in oracle.parameters())
     agreement = cpu_mps_agreement(oracle, args.oracle_device)
 
-    conditions = [c.strip() for c in args.conditions.split(",") if c.strip()]
     methods = ("nearest", "bilinear", "catmull_rom", "neural", "oracle")
     per_clip: list[dict] = []
 
