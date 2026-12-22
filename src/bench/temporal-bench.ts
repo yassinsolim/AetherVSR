@@ -92,7 +92,7 @@ function findIntegerStride(shiftPerInputFrame: number, frameCount: number): { st
   return null;
 }
 
-function buildSequenceResult(
+export function buildSequenceResult(
   filter: string,
   sequence: TemporalSequenceKind,
   outputs: readonly Uint8Array[],
@@ -134,12 +134,17 @@ function buildSequenceResult(
         strideFrames: stride.stride,
         shiftOutputPixels: shift,
       };
-      notes.push(
+      const displacement =
         `the ground-truth per-input-frame output-pixel displacement is ${perFrameOutputShift} px ` +
-          `(source pan ${sequenceConfig.panPxPerFrame} px/frame x ${scaleFactor}x scale), not an integer, ` +
-          `so it cannot be cancelled between consecutive frames. Instead this harness compares output frames ` +
-          `${stride.stride} apart, whose accumulated displacement is exactly ${stride.totalShift} integer ` +
-          'output pixel(s), and reports the motion-compensated figures over that strided subsequence.',
+        `(source pan ${sequenceConfig.panPxPerFrame} px/frame x ${scaleFactor}x scale)`;
+      notes.push(
+        stride.stride === 1
+          ? `${displacement}, a whole number of output pixels, so consecutive output frames are compared ` +
+              'directly and the motion-compensated figures cover the whole sequence.'
+          : `${displacement}, not an integer, ` +
+              `so it cannot be cancelled between consecutive frames. Instead this harness compares output frames ` +
+              `${stride.stride} apart, whose accumulated displacement is exactly ${stride.totalShift} integer ` +
+              'output pixel(s), and reports the motion-compensated figures over that strided subsequence.',
       );
     } else {
       notes.push(
