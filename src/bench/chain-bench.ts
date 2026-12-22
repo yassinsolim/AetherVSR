@@ -1,5 +1,6 @@
 import { buildBlockedConvShader } from '../core/neural/conv.wgsl.js';
 import { buildRepackShader } from './repack.wgsl.js';
+import { withCaseScope, type CaseScope } from './case-scope.js';
 import { floatToHalf } from './conv-bench.js';
 import type { Activation } from './conv.wgsl.js';
 
@@ -85,14 +86,16 @@ export class ChainBench {
 
   async run(cases: readonly ChainCase[]): Promise<ChainResult[]> {
     const results: ChainResult[] = [];
-    for (const c of cases) results.push(await this.runCase(c));
+    for (const c of cases) {
+      results.push(await withCaseScope(this.device, (scope) => this.runCase(c, scope)));
+    }
     return results;
   }
 
-  private async runCase(c: ChainCase): Promise<ChainResult> {
+  private async runCase(c: ChainCase, scope: CaseScope): Promise<ChainResult> {
     const { device } = this;
-    device.pushErrorScope('validation');
-    device.pushErrorScope('out-of-memory');
+    scope.pushErrorScope('validation');
+    scope.pushErrorScope('out-of-memory');
 
     const bytesPerElement = c.useF16 ? 2 : 4;
     const pixels = c.width * c.height;
@@ -103,10 +106,12 @@ export class ChainBench {
 
     // --- persistent resources -------------------------------------------
     const storage = (bytes: number): GPUBuffer =>
-      device.createBuffer({
-        size: Math.max(16, Math.ceil(bytes / 16) * 16),
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
+      scope.own(
+        device.createBuffer({
+          size: Math.max(16, Math.ceil(bytes / 16) * 16),
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        }),
+      );
 
     // Ping-pong pair. `repack` mode needs a third: the scalar planar staging
     // area a layer writes before the repack pass groups it.
@@ -128,30 +133,36 @@ export class ChainBench {
     }
     fillRamp(device, ping, activationElements, c.useF16, 0.25);
 
-    const dims = device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const dims = scope.own(
+      device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+    );
     device.queue.writeBuffer(dims, 0, new Uint32Array([c.width, c.height]));
 
     // --- pipelines --------------------------------------------------------
-    const convCode = buildBlockedConvShader({
-      inChannels: c.channels,
-      outChannels: c.channels,
-      tileX: c.tileX,
-      tileY: c.tileY,
-      blockX: c.blockX,
-      blockY: c.blockY,
-      outBlock: c.outBlock,
-      activation: c.activation,
-      useF16: c.useF16,
-      residual: false,
-      weightLayout: 'tap-major',
-      packedOutput: c.mode === 'packed',
-    });
-    const convModule = device.createShaderModule({ label: `chain:conv:${c.label}`, code: convCode });
-    const convPipeline = device.createComputePipeline({
-      label: `chain:conv:${c.label}`,
-      layout: 'auto',
-      compute: { module: convModule, entryPoint: 'main' },
-    });
+    const convModules: GPUShaderModule[] = [];
+    const buildConvPipeline = (residual: boolean): GPUComputePipeline => {
+      const label = `chain:conv${residual ? ':residual' : ''}:${c.label}`;
+      const code = buildBlockedConvShader({
+        inChannels: c.channels,
+        outChannels: c.channels,
+        tileX: c.tileX,
+        tileY: c.tileY,
+        blockX: c.blockX,
+        blockY: c.blockY,
+        outBlock: c.outBlock,
+        activation: c.activation,
+        useF16: c.useF16,
+        residual,
+        weightLayout: 'tap-major',
+        packedOutput: c.mode === 'packed',
+      });
+      const module = device.createShaderModule({ label, code });
+      convModules.push(module);
+      return device.createComputePipeline({ label, layout: 'auto', compute: { module, entryPoint: 'main' } });
+    };
+    const firstPipeline = buildConvPipeline(false);
+    const laterPipeline = c.residual && c.layers > 1 ? buildConvPipeline(true) : firstPipeline;
+    const convPipelines = Array.from({ length: c.layers }, (_, i) => (i === 0 ? firstPipeline : laterPipeline));
 
     let repackPipeline: GPUComputePipeline | null = null;
     if (c.mode === 'repack') {
@@ -175,7 +186,7 @@ export class ChainBench {
       const convOut = c.mode === 'repack' ? (scratch as GPUBuffer) : dst;
       convGroups.push(
         device.createBindGroup({
-          layout: convPipeline.getBindGroupLayout(0),
+          layout: (convPipelines[i] as GPUComputePipeline).getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: { buffer: src } },
             { binding: 1, resource: { buffer: weights[i] as GPUBuffer } },
@@ -199,12 +210,13 @@ export class ChainBench {
       }
     }
 
-    const querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
-    const resolve = device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
-    });
-    const staging = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const querySet = scope.own(device.createQuerySet({ type: 'timestamp', count: 2 }));
+    const resolve = scope.own(
+      device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    );
+    const staging = scope.own(
+      device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    );
 
     const groupsX = Math.ceil(c.width / (c.tileX * c.blockX));
     const groupsY = Math.ceil(c.height / (c.tileY * c.blockY));
@@ -217,7 +229,7 @@ export class ChainBench {
         timed ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {},
       );
       for (let i = 0; i < c.layers; i++) {
-        pass.setPipeline(convPipeline);
+        pass.setPipeline(convPipelines[i] as GPUComputePipeline);
         pass.setBindGroup(0, convGroups[i]);
         pass.dispatchWorkgroups(groupsX, groupsY, groupsZ);
         if (repackPipeline) {
@@ -234,9 +246,10 @@ export class ChainBench {
       return encoder.finish();
     };
 
-    const compilation = await convModule.getCompilationInfo();
-    for (const m of compilation.messages) {
-      if (m.type !== 'info') diagnostics.push(`${m.type} ${m.lineNum}:${m.linePos} ${m.message}`);
+    for (const module of convModules) {
+      for (const m of (await module.getCompilationInfo()).messages) {
+        if (m.type !== 'info') diagnostics.push(`${m.type} ${m.lineNum}:${m.linePos} ${m.message}`);
+      }
     }
 
     // Duration-based warm-up, same reason as ConvBench: a fixed iteration count
@@ -247,9 +260,9 @@ export class ChainBench {
       await device.queue.onSubmittedWorkDone();
     }
 
-    const oom = await device.popErrorScope();
+    const oom = await scope.popErrorScope();
     if (oom) diagnostics.push(`out-of-memory ${oom.message}`);
-    const validation = await device.popErrorScope();
+    const validation = await scope.popErrorScope();
     if (validation) diagnostics.push(`validation ${validation.message}`);
 
     const samples: number[] = [];
@@ -260,17 +273,13 @@ export class ChainBench {
       staging.unmap();
       if (begin !== undefined && end !== undefined) {
         const ms = Number(end - begin) / NS_PER_MS;
-        if (ms > 0) samples.push(ms);
+        if (ms >= 0) samples.push(ms);
       }
     }
 
     const persistentBytes =
       activationBytes * (c.mode === 'repack' ? 3 : 2) +
       (weightElements + c.channels) * bytesPerElement * c.layers;
-
-    for (const b of [ping, pong, dims, resolve, staging, ...weights, ...biases]) b.destroy();
-    scratch?.destroy();
-    querySet.destroy();
 
     samples.sort((a, b) => a - b);
     const median = samples.length > 0 ? (samples[Math.floor(samples.length / 2)] as number) : NaN;

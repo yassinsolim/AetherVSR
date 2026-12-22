@@ -1,6 +1,7 @@
 import { buildStemShader, packStemWeights } from '../core/neural/stem.wgsl.js';
 import { buildRgbPackShader } from '../core/neural/rgb-pack.wgsl.js';
 import { buildBlockedConvShader } from '../core/neural/conv.wgsl.js';
+import { withCaseScope, type CaseScope } from './case-scope.js';
 import { floatToHalf } from './conv-bench.js';
 import { packWeights, toTapMajorWeights } from './conv-packed.wgsl.js';
 import type { IngestFormat } from '../core/ingest/external-texture-ingest.js';
@@ -26,7 +27,7 @@ export interface StemCase {
   readonly blockY: number;
   readonly tileX: number;
   readonly tileY: number;
-  /** Kernel size, odd. Defaults to 3. */
+  /** Kernel size, odd. Defaults to 3, the only size `two-pass` implements. */
   readonly kernel?: number;
 }
 
@@ -64,36 +65,45 @@ export class StemBench {
 
   async run(cases: readonly StemCase[]): Promise<StemResult[]> {
     const out: StemResult[] = [];
-    for (const c of cases) out.push(await this.runCase(c));
+    for (const c of cases) out.push(await withCaseScope(this.device, (scope) => this.runCase(c, scope)));
     return out;
   }
 
-  private async runCase(c: StemCase): Promise<StemResult> {
+  private async runCase(c: StemCase, scope: CaseScope): Promise<StemResult> {
     const { device } = this;
-    device.pushErrorScope('validation');
+    scope.pushErrorScope('validation');
     const diagnostics: string[] = [];
+    const kernel = c.kernel ?? 3;
+    // The generic convolution is 3x3, so timing it under another label would
+    // compare a different amount of work from the fused stem.
+    if (c.mode === 'two-pass' && kernel !== 3) {
+      diagnostics.push(`two-pass implements only a 3x3 kernel, got ${kernel}`);
+    }
     const bytesPerElement = c.useF16 ? 2 : 4;
     const pixels = c.width * c.height;
 
-    const src = device.createTexture({
-      label: 'stem:source',
-      size: { width: c.width, height: c.height },
-      format: c.format,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
+    const src = scope.own(
+      device.createTexture({
+        label: 'stem:source',
+        size: { width: c.width, height: c.height },
+        format: c.format,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      }),
+    );
     writeGradient(device, src, c.width, c.height, c.format);
 
     const storage = (bytes: number): GPUBuffer =>
-      device.createBuffer({
-        size: Math.max(16, Math.ceil(bytes / 16) * 16),
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
+      scope.own(
+        device.createBuffer({
+          size: Math.max(16, Math.ceil(bytes / 16) * 16),
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        }),
+      );
 
     const activations = storage(pixels * c.outChannels * bytesPerElement);
-    const params = device.createBuffer({
-      size: 48,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
+    const params = scope.own(
+      device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+    );
     writeParams(device, params, c.width, c.height);
 
     const biasElements = c.outChannels;
@@ -103,17 +113,14 @@ export class StemBench {
     let dispatches = 0;
     let persistentBytes = pixels * c.outChannels * bytesPerElement + biasElements * bytesPerElement;
     const encodeOps: ((pass: GPUComputePassEncoder) => void)[] = [];
-    const owned: GPUBuffer[] = [activations, params, biases];
 
     if (c.mode === 'fused') {
-      const kernel = c.kernel ?? 3;
       const taps = kernel * kernel;
       const weightElements = c.outChannels * taps * 4;
       const weights = storage(weightElements * bytesPerElement);
       const planar = new Float32Array(new ArrayBuffer(c.outChannels * 3 * taps * 4));
       for (let i = 0; i < planar.length; i++) planar[i] = Math.cos(i * 1.1) * 0.1;
       uploadFloats(device, weights, packStemWeights(planar, c.outChannels, kernel), c.useF16);
-      owned.push(weights);
       persistentBytes += weightElements * bytesPerElement;
 
       const module = device.createShaderModule({
@@ -158,7 +165,6 @@ export class StemBench {
     } else {
       // Pass 1: texture -> packed C4.
       const c4 = storage(pixels * 4 * bytesPerElement);
-      owned.push(c4);
       persistentBytes += pixels * 4 * bytesPerElement;
       const packModule = device.createShaderModule({
         label: `stem:pack:${c.label}`,
@@ -189,12 +195,12 @@ export class StemBench {
         toTapMajorWeights(packWeights(planar, 4, c.outChannels), 4, c.outChannels),
         c.useF16,
       );
-      owned.push(weights);
       persistentBytes += weightElements * bytesPerElement;
 
-      const dims = device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const dims = scope.own(
+        device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      );
       device.queue.writeBuffer(dims, 0, new Uint32Array([c.width, c.height]));
-      owned.push(dims);
 
       const outBlock = Math.min(c.outChannels, 16);
       const convModule = device.createShaderModule({
@@ -251,12 +257,13 @@ export class StemBench {
       }
     }
 
-    const querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
-    const resolve = device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
-    });
-    const staging = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const querySet = scope.own(device.createQuerySet({ type: 'timestamp', count: 2 }));
+    const resolve = scope.own(
+      device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    );
+    const staging = scope.own(
+      device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    );
 
     const encode = (timed: boolean): GPUCommandBuffer => {
       const encoder = device.createCommandEncoder();
@@ -277,7 +284,7 @@ export class StemBench {
       for (let i = 0; i < 16; i++) device.queue.submit([encode(false)]);
       await device.queue.onSubmittedWorkDone();
     }
-    const validation = await device.popErrorScope();
+    const validation = await scope.popErrorScope();
     if (validation) diagnostics.push(`validation ${validation.message}`);
 
     const samples: number[] = [];
@@ -288,13 +295,9 @@ export class StemBench {
       staging.unmap();
       if (begin !== undefined && end !== undefined) {
         const ms = Number(end - begin) / NS_PER_MS;
-        if (ms > 0) samples.push(ms);
+        if (ms >= 0) samples.push(ms);
       }
     }
-
-    for (const b of [...owned, resolve, staging]) b.destroy();
-    src.destroy();
-    querySet.destroy();
 
     samples.sort((a, b) => a - b);
     const median = samples.length > 0 ? (samples[Math.floor(samples.length / 2)] as number) : NaN;

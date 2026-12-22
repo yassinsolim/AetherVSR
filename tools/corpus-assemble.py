@@ -84,6 +84,10 @@ def dedupe(cands: list[dict]) -> tuple[list[dict], list[dict]]:
         keys = [k for k in keys if k]
         hit = next((seen[k] for k in keys if k in seen), None)
         if hit is not None:
+            # A dropped duplicate still names the clip: a third pool may know it
+            # only by the identifiers this copy carried.
+            for k in keys:
+                seen.setdefault(k, hit)
             dropped.append({"title": c.get("title"), "reason": "duplicate",
                             "keptFrom": hit.get("_pool"), "droppedFrom": c.get("_pool")})
             continue
@@ -93,13 +97,19 @@ def dedupe(cands: list[dict]) -> tuple[list[dict], list[dict]]:
     return kept, dropped
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Every clip set that has scored a model. A new evaluation set belongs here.
 EXISTING_EVALUATION = (
     "data/captured/manifest.json",
     "data/captured-faces/manifest.json",
+    "data/captured-val/manifest.json",
+    "data/captured-val-m7/manifest.json",
+    "data/captured-confirm/manifest.json",
 )
 
 
-def existing_evaluation_keys() -> set[str]:
+def existing_evaluation_keys(replaced: tuple[str, ...] = ()) -> set[str]:
     """Identifiers already spoken for by a benchmark this project cannot retrain on.
 
     Discovery searches the same public archive the benchmarks were drawn from,
@@ -108,14 +118,19 @@ def existing_evaluation_keys() -> set[str]:
     would quietly invalidate the regression benchmark, and no hash check inside
     the new corpus would notice, because the collision is with a different
     corpus entirely.
+
+    `replaced` are the evaluation manifests this run writes: their clips are
+    being assigned again, so they are not spoken for. A manifest that cannot be
+    read is an error, because skipping it would admit its clips to training.
     """
+    rewritten = {os.path.realpath(p) for p in replaced}
     keys: set[str] = set()
-    for path in EXISTING_EVALUATION:
-        try:
-            with open(path, encoding="utf-8") as fh:
-                clips = json.load(fh).get("clips", [])
-        except FileNotFoundError:
+    for relative in EXISTING_EVALUATION:
+        path = os.path.join(ROOT, relative)
+        if os.path.realpath(path) in rewritten:
             continue
+        with open(path, encoding="utf-8") as fh:
+            clips = json.load(fh)["clips"]
         for c in clips:
             for field in ("source_url", "description_url", "title", "commonsSha1", "source_sha256"):
                 if c.get(field):
@@ -125,8 +140,7 @@ def existing_evaluation_keys() -> set[str]:
     return keys
 
 
-def gate(cands: list[dict]) -> tuple[list[dict], list[dict]]:
-    taken = existing_evaluation_keys()
+def gate(cands: list[dict], taken: set[str]) -> tuple[list[dict], list[dict]]:
     kept, rejected = [], []
     for c in cands:
         why = None
@@ -181,6 +195,7 @@ def assign(cands: list[dict], seed: int) -> dict[str, list[dict]]:
         cap = TARGETS[role]["perCategory"]
         return max(1, min(cap, round(per_role_share * available[category])))
 
+    surplus: list[dict] = []
     for role in ("confirmation", "validation"):
         target = TARGETS[role]
         per_cat: collections.Counter = collections.Counter()
@@ -190,12 +205,16 @@ def assign(cands: list[dict], seed: int) -> dict[str, list[dict]]:
             clips = by_creator[creator]
             # Only take a creator if they add a category the role still needs;
             # otherwise they are worth more to training.
-            useful = [c for c in clips if per_cat[c["category"]] < budget(role, c["category"])]
-            if not useful:
+            if all(per_cat[c["category"]] >= budget(role, c["category"]) for c in clips):
                 continue
-            for c in useful:
-                if len(roles[role]) >= target["total"]:
-                    break
+            # The budget is checked per clip: one creator can hold several clips
+            # of a category that has room for one. What does not fit is held
+            # back, because this creator can no longer appear in another role.
+            for c in clips:
+                if (len(roles[role]) >= target["total"]
+                        or per_cat[c["category"]] >= budget(role, c["category"])):
+                    surplus.append(c)
+                    continue
                 roles[role].append(c)
                 per_cat[c["category"]] += 1
             taken.add(creator)
@@ -212,6 +231,7 @@ def assign(cands: list[dict], seed: int) -> dict[str, list[dict]]:
         roles["training"] += clips[:MAX_CLIPS_PER_CREATOR]
         capped += clips[MAX_CLIPS_PER_CREATOR:]
     roles["_capped"] = capped
+    roles["_surplus"] = surplus
     return roles
 
 
@@ -276,7 +296,7 @@ def main() -> int:
 
     raw = load_pools(args.pools)
     deduped, dups = dedupe(raw)
-    gated, rejected = gate(deduped)
+    gated, rejected = gate(deduped, existing_evaluation_keys((args.out_val, args.out_confirm)))
     for c in gated:
         c["shootId"] = derive_shoot_id({"title": c.get("title"), "creator": c.get("creator")})
     roles = assign(gated, args.seed)
@@ -331,6 +351,10 @@ def main() -> int:
         "cappedByCreatorLimit": [
             {"title": c.get("title"), "creator": c.get("creator"), "category": c.get("category")}
             for c in roles.get("_capped", [])
+        ],
+        "heldBackByRoleBudget": [
+            {"title": c.get("title"), "creator": c.get("creator"), "category": c.get("category")}
+            for c in roles["_surplus"]
         ],
         "maxClipsPerCreator": MAX_CLIPS_PER_CREATOR,
         "disjointnessChecks": checks,

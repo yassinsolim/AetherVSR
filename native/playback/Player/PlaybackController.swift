@@ -195,6 +195,13 @@ import QuartzCore
         desiredPlaying = false; pendingSeekResume = false
         if isSeeking { event("pause-during-seek"); return }
         source.player.pause()
+        if source.url != nil && !state.terminal && surfaceCovered {
+            // No frame of this generation has reached the surface, so there is no still to
+            // retain. Decode one instead of leaving the cover up with the link stopped.
+            invalidate("pause", playing: false, hide: true)
+            refresh = true; link?.isPaused = false
+            event("pause"); return
+        }
         state.invalidate(playing: false); link?.isPaused = true
         for slot in slots where !slot.current { slot.ready = false; releaseIfIdle(slot) }
         event("pause"); onStatus?()
@@ -282,7 +289,9 @@ import QuartzCore
         let item = source.player.currentItem.map(ObjectIdentifier.init)
         if item != currentItem {
             if currentItem != nil { loops &+= 1 }
-            currentItem = item; invalidate("item-transition", playing: desiredPlaying, hide: true)
+            // Invalidation drops a pending paused refresh, and nothing else would request the still.
+            let needsStill = refresh || !desiredPlaying
+            currentItem = item; invalidate("item-transition", playing: desiredPlaying, hide: true); refresh = needsStill
             event("loop", ["loop": loops, "item": item.map(String.init(describing:)) ?? "none"])
         }
         promoteReady()
@@ -325,7 +334,8 @@ import QuartzCore
         var committed = false
         defer { if !committed { slot.processing = false; slot.frame = nil; slot.lease = nil; releaseIfIdle(slot) } }
         guard let bridge = bridge else { throw VideoError("Disposed bridge") }
-        let lease = try bridge.map(frame.pixelBuffer)
+        let lease = try bridge.map(frame.pixelBuffer), extent = slot.network.extent
+        guard lease.color.width == extent.width && lease.color.height == extent.height else { throw VideoError("Decoded extent differs from network extent") }
         slot.item = frame.item; slot.frame = frame; slot.lease = lease; slot.recorded = false; slot.invalidOutputFlags = nil
         slot.acquisitionHost = CACurrentMediaTime()
         guard let ingest = queue.makeCommandBuffer(), let network = queue.makeCommandBuffer() else { throw VideoError("Frame command allocation failed") }
@@ -416,7 +426,10 @@ import QuartzCore
                             "acquired": self.acquired, "submitted": self.submitted, "completed": self.completed, "presented": self.presented,
                             "busy": self.busy, "duplicates": self.duplicate, "gaps": self.gaps, "loops": self.loops])
                     }
-                    if self.state.accepts(identity) && !self.state.playing && !self.isSeeking && !self.refresh &&
+                    // A retained still outlives its generation, so test `current` rather than the
+                    // identity. A resize during this presentation needs one more at the new size.
+                    let sizeCurrent = self.view.map { $0.drawableSize == CGSize(width: width, height: height) } ?? true
+                    if slot.current && sizeCurrent && !self.state.playing && !self.isSeeking && !self.refresh &&
                         !self.slots.contains(where: { $0.processing || $0.ready }) { self.link?.isPaused = true }
                     self.releaseIfIdle(slot)
                 }

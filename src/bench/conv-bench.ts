@@ -3,6 +3,7 @@ import { buildTiledConvShader, tiledSharedBytes } from './conv-tiled.wgsl.js';
 import { buildPackedConvShader, packedSharedBytes } from './conv-packed.wgsl.js';
 import { buildBlockedConvShader, blockedSharedBytes } from '../core/neural/conv.wgsl.js';
 import { buildMatrixConvShader, matrixSharedBytes, matrixWeightIndex } from './conv-matrix.wgsl.js';
+import { withCaseScope, type CaseScope } from './case-scope.js';
 
 /**
  * Which convolution kernel implementation to measure.
@@ -124,15 +125,15 @@ export class ConvBench {
   async run(cases: readonly ConvCase[]): Promise<ConvResult[]> {
     const results: ConvResult[] = [];
     for (const c of cases) {
-      results.push(await this.runCase(c));
+      results.push(await withCaseScope(this.device, (scope) => this.runCase(c, scope)));
     }
     return results;
   }
 
-  private async runCase(c: ConvCase): Promise<ConvResult> {
+  private async runCase(c: ConvCase, scope: CaseScope): Promise<ConvResult> {
     const { device } = this;
-    device.pushErrorScope('validation');
-    device.pushErrorScope('out-of-memory');
+    scope.pushErrorScope('validation');
+    scope.pushErrorScope('out-of-memory');
     const bytesPerElement = c.useF16 ? 2 : 4;
     const pixels = c.width * c.height;
     const inElements = pixels * c.inChannels;
@@ -207,6 +208,7 @@ export class ConvBench {
         // result landing zone. Small, but reporting 0 would make the
         // machine-checked portability claim untrue for this variant.
         guardShared(matrixSharedBytes(c.useF16));
+        if (c.residual) earlyDiagnostics.push('the matrix variant does not implement a residual add');
         code = buildMatrixConvShader({
           inChannels: c.inChannels,
           outChannels: c.outChannels,
@@ -223,19 +225,20 @@ export class ConvBench {
     const module = device.createShaderModule({ label: `conv:${c.label}`, code });
 
     const storage = (elements: number, extraUsage = 0): GPUBuffer =>
-      device.createBuffer({
-        size: Math.max(4, Math.ceil((elements * bytesPerElement) / 4) * 4),
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | extraUsage,
-      });
+      scope.own(
+        device.createBuffer({
+          size: Math.max(4, Math.ceil((elements * bytesPerElement) / 4) * 4),
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | extraUsage,
+        }),
+      );
 
     const input = storage(inElements);
     const weights = storage(weightElements);
     const biases = storage(c.outChannels);
     const output = storage(outElements);
-    const dims = device.createBuffer({
-      size: 8,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
+    const dims = scope.own(
+      device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+    );
     device.queue.writeBuffer(dims, 0, new Uint32Array([c.width, c.height]));
 
     // Deterministic non-zero data. Values matter for `tanh` timing on some
@@ -280,15 +283,13 @@ export class ConvBench {
       ],
     });
 
-    const querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
-    const resolve = device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
-    });
-    const staging = device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
+    const querySet = scope.own(device.createQuerySet({ type: 'timestamp', count: 2 }));
+    const resolve = scope.own(
+      device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    );
+    const staging = scope.own(
+      device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    );
 
     const matrixRows = c.rowsPerGroup ?? 1;
     const groupsX =
@@ -346,9 +347,9 @@ export class ConvBench {
     }
     await device.queue.onSubmittedWorkDone();
 
-    const oom = await device.popErrorScope();
+    const oom = await scope.popErrorScope();
     if (oom) diagnostics.push(`out-of-memory ${oom.message}`);
-    const validation = await device.popErrorScope();
+    const validation = await scope.popErrorScope();
     if (validation) diagnostics.push(`validation ${validation.message}`);
 
     const samples: number[] = [];
@@ -362,9 +363,6 @@ export class ConvBench {
         if (ms >= 0) samples.push(ms);
       }
     }
-
-    for (const b of [input, weights, biases, output, dims, resolve, staging]) b.destroy();
-    querySet.destroy();
 
     samples.sort((a, b) => a - b);
     const median = samples.length > 0 ? (samples[Math.floor(samples.length / 2)] as number) : NaN;
