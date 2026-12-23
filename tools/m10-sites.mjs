@@ -519,7 +519,7 @@ export async function runSites(output, configPath) {
       catch (error) {
         if (error instanceof OperationTimeout) {
           timedOut = true; controller.abort(error); report.fatal = `Public page watchdog/operation timeout: ${id}; remaining sites not run`;
-          await native.close();
+          await native.close().catch(closeError => { item.cleanupError = redact(closeError.message ?? closeError); });
           await bounded(task.catch(() => {}), 5000, 'Drain public page after native browser cleanup').catch(() => {});
         }
         if (item.verdict === 'RUNNING' || timedOut || interrupted) item.verdict = error instanceof Unverified || interrupted ? 'UNVERIFIED' : 'FAIL';
@@ -549,7 +549,8 @@ export async function runSites(output, configPath) {
         catch (error) {
           controller.abort(error); item.verdict = 'FAIL'; item.cleanupError = redact(error.message ?? error);
           report.fatal = `Public tab teardown failed: ${id}; remaining sites not run`;
-          await native.close(); await bounded(cleanupTask.catch(() => {}), 5000, 'Drain public teardown').catch(() => {});
+          await native.close().catch(closeError => { item.cleanupError += `; ${redact(closeError.message ?? closeError)}`; });
+          await bounded(cleanupTask.catch(() => {}), 5000, 'Drain public teardown').catch(() => {});
         }
         stopErrors?.(); activeAbort = undefined;
         item.errors.corsCorrelated = !item.errors.counts['cors-import'] || codes.has('cors-blocked');

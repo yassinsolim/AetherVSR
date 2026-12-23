@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +53,30 @@ export function validateWebGPU(value) {
   }
 }
 
+/** Closes the capture app, killing it if it does not exit in time, then removes its profile. */
+export async function closeCapture(app, profile, milliseconds = 10000) {
+  let outcome = 'app closed';
+  const child = app?.process();
+  if (app) {
+    let timer;
+    try {
+      await Promise.race([app.close(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`no exit within ${milliseconds} ms`)), milliseconds);
+      })]);
+    } catch (error) {
+      outcome = `app close failed: ${error}`;
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill('SIGKILL');
+        await exited;
+      }
+    } finally { clearTimeout(timer); }
+  } else outcome = 'no app launched';
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  catch (error) { outcome += `; profile removal failed: ${error}`; }
+  return outcome;
+}
+
 export async function qualify(id) {
   assert.match(id, /^[a-z0-9][a-z0-9-]{0,63}$/);
   assert.equal(process.platform, 'darwin', 'Physical macOS Metal host required');
@@ -70,7 +95,7 @@ export async function qualify(id) {
     scope: 'offline tensor inference only; no decode, import, presentation or performance measurement' }, () => ({
     environment: environment(),
     model: artifact(join(ROOT, 'public/models/aethersr-c16d2.json')), golden: artifact(join(ROOT, 'public/models/golden-c16d2.json')) }));
-  let phase = 'build', app, cleanup = 'no app launched';
+  let phase = 'build', app, profile, cleanup = 'no app launched';
   const scratch = join(cache, 'swift');
   const env = { ...process.env, CLANG_MODULE_CACHE_PATH: join(cache, 'clang-cache'), SWIFTPM_MODULECACHE_OVERRIDE: join(cache, 'swift-module-cache') };
   const run = (name, args, log) => runLogged(name, args, output, log, env);
@@ -86,7 +111,7 @@ export async function qualify(id) {
     const built = await buildDesktop({ diagnostic: true, stageGolden: true, outdir: relative(ROOT, buildDirectory), renderer: 'src/bench/metal/stage-golden.ts' });
     assert.equal(built.provenance.sourceDirty, false);
     assert.equal(built.provenance.sourceCommit, sourceCommit);
-    const profile = join(output, 'profile');
+    profile = join(output, 'profile');
     mkdirSync(profile);
     const executablePath = (await import('electron')).default;
     const { _electron } = await import('../../.cache/m9/node_modules/playwright/index.mjs');
@@ -105,8 +130,9 @@ export async function qualify(id) {
     assert(raw && raw !== 'pending', 'WebGPU capture deadline');
     const webgpu = JSON.parse(raw);
     write(join(output, 'webgpu.json'), webgpu);
-    await app.close(); app = undefined; cleanup = 'app closed';
-    rmSync(profile, { recursive: true });
+    const closing = app; app = undefined;
+    cleanup = await closeCapture(closing, profile); profile = undefined;
+    assert.equal(cleanup, 'app closed');
     validateWebGPU(webgpu);
     const runs = [];
     for (const reference of webgpu.runs) {
@@ -141,10 +167,7 @@ export async function qualify(id) {
     console.log(JSON.stringify({ result: artifact(join(output, 'result.json')), outcome: result.outcome }));
     return result;
   } catch (error) {
-    if (app) {
-      try { await app.close(); cleanup = 'app closed after failure'; }
-      catch (closeError) { cleanup = `app close failed: ${closeError}`; }
-    }
+    if (profile) cleanup = await closeCapture(app, profile);
     write(join(output, 'failure.json'), { sourceCommit, phase, error: String(error), cleanup, finishedAt: new Date().toISOString(), outcome: 'FAIL' });
     throw error;
   }

@@ -227,6 +227,9 @@ export class IngestBench {
       // whole point of the experiment.
       sourceKind: this.config.mode === 'ingest' ? 'sampled' : this.importer.kind,
     });
+    // A clip that changes resolution mid-window must not average passes of two
+    // different sizes under the new size's label.
+    if (this.configuredSource.width !== 0) this.reset();
     this.configuredSource = source;
   }
 
@@ -243,16 +246,13 @@ export class IngestBench {
       framesRendered: this.framesRendered,
       elapsedMs: elapsed,
       meanRenderFps:
-        elapsed > 0 ? (Math.max(0, this.framesRendered - this.openingRendered) / elapsed) * 1000 : 0,
+        elapsed > 0 ? (Math.max(0, this.framesRendered - this.openingRendered) / elapsed) * 1000 : Number.NaN,
       ingestMs: ingest,
       ingestPasses: this.ingestPasses,
       scaleMs: scale,
-      // NaN, not 0, when the upscale pass was never timed: AGENTS.md §2
-      // requires "not measured" to stay distinguishable from a real zero.
-      totalGpuMs:
-        scale.samples === 0
-          ? Number.NaN
-          : (ingest && ingest.samples > 0 ? ingest.mean : 0) + scale.mean,
+      // NaN, not 0 or a partial sum, when a pass that ran was never timed:
+      // AGENTS.md §2 requires "not measured" to stay distinguishable.
+      totalGpuMs: ingest === null ? scale.mean : ingest.mean + scale.mean,
       cpuFrameMs: summarise(this.cpuWindow),
     };
   }
