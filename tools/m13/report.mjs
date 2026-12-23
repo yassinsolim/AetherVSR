@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -10,6 +10,11 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const reference = path => { const bytes = readFileSync(resolve(ROOT, path)); return { path, bytes: bytes.length, sha256: hash(bytes) }; };
 const read = path => JSON.parse(readFileSync(resolve(ROOT, path)));
 export const verifyBlob = record => assert.deepEqual(reference(record.path), record);
+export function buildFilePath(buildDirectory, file) {
+  const path = join(buildDirectory, file);
+  assert(resolve(ROOT, path).startsWith(resolve(ROOT, buildDirectory) + sep), 'Build file outside its build directory');
+  return path;
+}
 const verify = record => { verifyBlob(record); return read(record.path); };
 const names = ['stem', 'body.0', 'body.1', 'final'];
 const operations = ['stem.conv', 'stem', 'body.0.conv', 'body.0', 'body.1.conv', 'body.1', 'nearest.features', 'head', 'nearest.input', 'residual', 'final', 'rgba'];
@@ -88,9 +93,7 @@ export function derive() {
   assert.match(attempt.id, /^[a-z0-9][a-z0-9-]{0,63}$/);
   assert.deepEqual(read(join(buildDirectory, 'build-provenance.json')), parity.webgpuBuild);
   for (const [file, record] of Object.entries(parity.webgpuBuild.files)) {
-    const path = join(buildDirectory, file);
-    assert(resolve(ROOT, path).startsWith(resolve(ROOT, buildDirectory) + '/'));
-    verifyBlob({ path, ...record });
+    verifyBlob({ path: buildFilePath(buildDirectory, file), ...record });
   }
   assert.equal(hash(JSON.stringify(parity.webgpuBuild.files)), parity.webgpuBuild.payloadSha256);
   assert.deepEqual(attempt.environment, timingAttempt.environment);
