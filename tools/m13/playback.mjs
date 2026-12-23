@@ -176,7 +176,7 @@ export function analyze(rows, result, fps, seconds, mode) {
   const headroom = gpu.gpuFramePathMS.p50 <= 10 && gpu.gpuFramePathMS.p95 <= 12;
   return { schema: 'aethervsr.m13.phase2-analysis/1', fps, mode, requestedSeconds: seconds, durationSeconds: duration,
     usefulFrames: frames.length, cadence, final20Frames: final.length, finalCadence, floor,
-    age: ages, first20Age: firstAge, final20Age: finalAge, ageMedianDriftMS: finalAge.p50 - firstAge.p50, fiveSecondAgeMedians: windows,
+    age: ages, first20Age: firstAge, final20Age: finalAge, ageMedianDriftMS: finalAge.p50 === null || firstAge.p50 === null ? null : finalAge.p50 - firstAge.p50, fiveSecondAgeMedians: windows,
     gpu, preferredGPUHeadroomPass: headroom, gpuScope: 'per-frame sum of actual ingest, network and presentation-render GPU durations; queue/display gaps excluded; processingSpan separately records ingest-start through network-end',
     loops: rows.filter(row => row.kind === 'loop' && row.host >= start && row.host < end).length,
     heartbeatCount: heartbeats.length, first: frames[0] ?? null, last: frames.at(-1) ?? null,

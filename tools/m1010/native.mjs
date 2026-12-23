@@ -6,6 +6,7 @@ import { createServer } from 'vite';
 import { ROOT, sha256 } from '../m10-fixtures.mjs';
 import { openNativeChrome } from '../m9-browser.mjs';
 import { nativeWindow } from '../m105-accounting.mjs';
+import { closeThenSave } from '../m10-performance.mjs';
 import { captureTask, seekPaused, pauseRuntime, compareCaptures } from '../m10-output-parity.mjs';
 
 export function studyIdentity() {
@@ -103,10 +104,8 @@ export async function surfaceStudy(prefix) {
         try {
           const url = `chrome-extension://${native.extensionId}/player.html?mode=neural${forceCopy ? '&import=copy' : ''}`;
           if (surface === 'window') {
-            const nextPage = native.context.waitForEvent('page', { timeout: 5000 });
-            const opened = await native.worker.evaluate(url => chrome.windows.create({ url, type: 'popup', width: 1000, height: 760 }), url);
-            result.window = opened;
-            page = await nextPage;
+            [page, result.window] = await Promise.all([native.context.waitForEvent('page', { timeout: 5000 }),
+              native.worker.evaluate(url => chrome.windows.create({ url, type: 'popup', width: 1000, height: 760 }), url)]);
             await page.waitForLoadState();
           } else { page = await native.context.newPage(); await page.goto(url); }
           result.placement = await nativeWindow(page, native.context);
@@ -134,7 +133,11 @@ export async function surfaceStudy(prefix) {
       }
     }
   } catch (error) { report.error = String(error); }
-  finally { await native?.close(); await server?.close(); report.finished = new Date().toISOString(); writeFileSync(`${prefix}.json`, JSON.stringify(report, null, 2), { flag: 'wx' }); }
+  finally {
+    await closeThenSave([native, server], report, () => {
+      report.finished = new Date().toISOString(); writeFileSync(`${prefix}.json`, JSON.stringify(report, null, 2), { flag: 'wx' });
+    });
+  }
   return report;
 }
 

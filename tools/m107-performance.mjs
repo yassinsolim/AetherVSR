@@ -6,7 +6,7 @@ import {ROOT,sha256} from './m10-fixtures.mjs';
 import {verifyBuild,openExtension,until,bounded} from './m10-browser.mjs';
 import {nativeWindow} from './m105-accounting.mjs';
 import {installNativeObserver,summarizeNative,validateNative} from './m106-counters.mjs';
-import {distribution,counterDelta} from './m10-performance.mjs';
+import {distribution,counterDelta,closeThenSave} from './m10-performance.mjs';
 import {presentationServer,presentationEnvironment} from './m107-presentation.mjs';
 
 export const COST_ORDER=['012','120','201','021','210','102'].flatMap((block,index)=>[...block].map(value=>({block:index+1,strategy:Number(value),durationMs:60000})));
@@ -103,7 +103,8 @@ export async function runProofProfile(prefix,{trace=false,instrumented=false,obs
       report.live=await native.isolated(page,profileLiveProof);
     }
     assert.deepEqual(verifyBuild(true),build);
-  }finally{await native?.close();await server?.close();report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});}
+  }catch(error){report.error=String(error);throw error;}
+  finally{await closeThenSave([native,server],report,()=>{report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});});}
   return report;
 }
 
@@ -166,15 +167,16 @@ export function summarizeCosts(raw) {
   const geometryMs=sum(data.geometry),guardMs=sum(data.guard);
   const delta=(owner,key)=>counterDelta(data.opening.status.details[owner].infrastructure?.[key]??data.opening.status.details[owner][key],
     data.closing.status.details[owner].infrastructure?.[key]??data.closing.status.details[owner][key]);
+  const perSecond=(...values)=>values.includes(null)?null:values.reduce((total,value)=>total+value,0)/seconds;
   return {durationMs:elapsed,nativeCallbackFps:native.nativeCallbackFps,presentedFps:(last.framesPresented-first.framesPresented)/seconds,
     renderedFps:(last.framesRendered-first.framesRendered)/seconds,frames:data.frames.length,
     core:distribution(data.frames.map(row=>row[2])),driver:distribution(data.frames.map(row=>row[1])),attachment:distribution(data.frames.map(row=>row[3])),
     geometry:distribution(data.geometry.map(row=>row[1])),guard:distribution(data.guard.map(row=>row[1])),
     geometryCallsPerSecond:data.geometry.length/seconds,guardCallsPerSecond:data.guard.length/seconds,
     geometryGuardMsPerSecond:(geometryMs+guardMs)/seconds,
-    refreshCallsPerSecond:delta('attachment','refreshCalls')/seconds,
+    refreshCallsPerSecond:perSecond(delta('attachment','refreshCalls')),
     mutationCallsPerSecond:data.mutation?data.mutation.rows.length/seconds:null,mutation:distribution(data.mutation?.rows.map(row=>row[1])??[]),
-    infrastructureMsPerSecond:(delta('infrastructure','discoveryMs')+delta('infrastructure','geometryMs')+delta('attachment','geometryTotalMs'))/seconds,
+    infrastructureMsPerSecond:perSecond(delta('infrastructure','discoveryMs'),delta('infrastructure','geometryMs'),delta('attachment','geometryTotalMs')),
     visibleFraction:data.visibility.length?data.visibility.filter(row=>row[1]).length/data.visibility.length:null,
     visibilitySamples:data.visibility.length,
     deficit:data.closing.attempts-data.opening.attempts-(last.framesRendered-first.framesRendered),
@@ -265,6 +267,7 @@ export async function runCostStudy(prefix,{confirmation=false,production=false,p
       }finally{await native.close();native=null;}
     }
     assert.deepEqual(verifyBuild(!production),candidate);report.completion='CAPTURED';if(!confirmation&&!probe)report.comparison=compareCosts(report.results);
-  }finally{await native?.close();await server?.close();report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});}
+  }catch(error){report.error=String(error);throw error;}
+  finally{await closeThenSave([native,server],report,()=>{report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});});}
   return report;
 }

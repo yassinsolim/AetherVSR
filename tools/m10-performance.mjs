@@ -2,12 +2,36 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { arch, platform, release, totalmem } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { ROOT, sha256, startFixtures } from './m10-fixtures.mjs';
 import { bounded, openExtension, until, verifyBuild } from './m10-browser.mjs';
 import { openNativeChrome } from './m9-browser.mjs';
+
+/** On Windows, `relative` returns an absolute path for another drive, so a `..` test alone lets it through. */
+export function insideDirectory(directory, path) {
+  const inside = relative(resolve(directory), resolve(path));
+  return inside !== '' && !isAbsolute(inside) && inside.split(sep)[0] !== '..';
+}
+
+/**
+ * Close every resource even when an earlier close rejects, then save the report.
+ * A cleanup failure is recorded and thrown; an earlier `report.error` keeps priority.
+ */
+export async function closeThenSave(resources, report, save) {
+  const failures = [];
+  for (const resource of resources) {
+    try { await resource?.close(); }
+    catch (error) { failures.push(error); }
+  }
+  if (failures.length) {
+    report.cleanupErrors = failures.map(String);
+    if ('completion' in report) report.completion = 'UNVERIFIED';
+  }
+  save();
+  if (failures.length && report.error === undefined) throw failures[0];
+}
 
 export const KINDS = ['no-extension', 'installed-idle', 'extension-baseline', 'extension-auto', 'harness'];
 export function parseCases(value) {
@@ -442,7 +466,7 @@ const SCOPES = {
 export async function runPerformance(casesPath, outputPrefix, environment = {}) {
   const casesBytes = readFileSync(resolve(casesPath)), cases = (environment.parseCases ?? parseCases)(JSON.parse(casesBytes));
   const prefix = resolve(outputPrefix);
-  assert(relative(join(ROOT, '.cache'), prefix) && !relative(join(ROOT, '.cache'), prefix).startsWith('..'), 'Output prefix must be inside root .cache');
+  assert(insideDirectory(join(ROOT, '.cache'), prefix), 'Output prefix must be inside root .cache');
   const outputs = [`${prefix}.json.gz`, ...cases.flatMap(item => [`${prefix}.${item.id}.json.gz`, `${prefix}.${item.id}.png`])];
   assert(outputs.every(path => !existsSync(path)), 'Never overwrite output evidence');
   const checkBuild = environment.verifyBuild ?? (() => verifyBuild(false));

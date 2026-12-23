@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';
-import {join,resolve,relative,dirname} from 'node:path';
+import {basename,join,resolve,relative,dirname} from 'node:path';
 import {gzipSync} from 'node:zlib';
 import {execFileSync} from 'node:child_process';
 import {createServer} from 'vite';
@@ -8,6 +8,7 @@ import {ROOT,sha256} from './m10-fixtures.mjs';
 import {openNativeChrome} from './m9-browser.mjs';
 import {openExtension,until,bounded} from './m10-browser.mjs';
 import {nativeWindow} from './m105-accounting.mjs';
+import {closeThenSave} from './m10-performance.mjs';
 import {prepareTransitionMedia,presentationEnvironment,geometryOracleSource} from './m107-presentation.mjs';
 
 export const BASELINE='b1a87a1ec96062d551994b5257cb48e586b3ece6';
@@ -123,6 +124,10 @@ export async function isolatedWorld(native,page) {
   return {evaluate,call:(fn,arg)=>evaluate(`(${fn.toString()})(${JSON.stringify(arg??null)})`),close:()=>session.detach()};
 }
 
+function finish(prefix,report,native,server) {
+  return closeThenSave([native,server],report,()=>{report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});});
+}
+
 export async function runElementary(prefix) {
   prefix=resolve(prefix);assert(prefix.startsWith(join(ROOT,'.cache/m108/'))&&!existsSync(`${prefix}.json`));mkdirSync(dirname(prefix),{recursive:true});
   const report={phase:'ELEMENTARY_ANCHOR_RESEARCH',identity:studyIdentity(),environment:presentationEnvironment(),started:new Date().toISOString()};
@@ -151,7 +156,7 @@ export async function runElementary(prefix) {
       return result;
     });}finally{await world.close();}
     assert.deepEqual(studyIdentity(),report.identity);
-  }finally{await native?.close();await server?.close();report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});}
+  }catch(error){report.error=String(error);throw error;}finally{await finish(prefix,report,native,server);}
   return report;
 }
 
@@ -323,7 +328,7 @@ export function summarizeCase(trace,actions,{tetherOnly=false,realPipeline=false
   return {invalid,tetherOnly,samples:trace.rows.length,staleBoundaries:failures.length,firstFailure:failures[0]??null,
     maximumTetherError:trace.rows.some(row=>Number.isFinite(row.tetherError))?Math.max(...trace.rows.filter(row=>Number.isFinite(row.tetherError)).map(row=>row.tetherError)):null,
     semanticMismatchSamples:trace.rows.filter(row=>row.semantic.length).length,actions:outcomes,
-    verdict:invalid?'INVALID':tetherOnly?'CHARACTERIZED':failures.length?'SUPPORTED_STALE':outcomes.every(row=>row.recovered)?outcomes.every(row=>row.outcome==='UNSUPPORTED_SAFE')?'UNSUPPORTED_SAFE':'SUPPORTED_CORRECT':'UNVERIFIED_RECOVERY'};
+    verdict:invalid?'INVALID':tetherOnly?'CHARACTERIZED':failures.length?'SUPPORTED_STALE':outcomes.length&&outcomes.every(row=>row.recovered)?outcomes.every(row=>row.outcome==='UNSUPPORTED_SAFE')?'UNSUPPORTED_SAFE':'SUPPORTED_CORRECT':'UNVERIFIED_RECOVERY'};
 }
 
 export async function runMatrix(prefix,{kind='A',frequency=0,tetherOnly=false,repeats=3}={}) {
@@ -397,7 +402,7 @@ export async function runMatrix(prefix,{kind='A',frequency=0,tetherOnly=false,re
       console.log(JSON.stringify({kind,frequency,tetherOnly,repeat,name:entry.name,verdict:result.summary?.verdict}));
     }
     report.remaining=CASES.length*repeats-report.results.length;assert.deepEqual(studyIdentity(),report.identity);
-  }finally{await native?.close();await server?.close();report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});}
+  }catch(error){report.error=String(error);throw error;}finally{await finish(prefix,report,native,server);}
   return report;
 }
 
@@ -409,7 +414,7 @@ export function exportFeasibility(destination) {
     assert(report.finished||report.result);
     const results=report.results?.map(result=>{
       if(!result.raw)return result;
-      const rawBytes=readFileSync(result.raw.path);
+      const rawBytes=readFileSync(resolve(ROOT,result.raw.path));
       assert.equal(sha256(rawBytes),result.raw.sha256);assert.equal(rawBytes.length,result.raw.bytes);
       return {name:result.name,repeat:result.repeat,actions:result.actions,summary:result.summary,raw:result.raw,
         restored:result.restored,cleanupResources:result.cleanup?.resources??null,
@@ -421,7 +426,7 @@ export function exportFeasibility(destination) {
       stopped:report.stopped??null,remaining:report.remaining??null,result:report.result,results};
   });
   const candidates=['A','D5','D10','D15'].map(name=>{
-    const artifact=artifacts.find(row=>row.path.endsWith(`/common-${name}-01.json`));
+    const artifact=artifacts.find(row=>basename(row.path)===`common-${name}-01.json`);
     assert.equal(artifact.results.length,25);assert.equal(artifact.remaining,71);
     assert.equal(artifact.stopped.reason,'SUPPORTED_STALE');
     const failure=artifact.results.at(-1);
@@ -482,7 +487,7 @@ export async function runObservability(prefix) {
       }finally{await page.close();}
     }
     assert.deepEqual(studyIdentity(),report.identity);
-  }finally{await native?.close();await server?.close();report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});}
+  }catch(error){report.error=String(error);throw error;}finally{await finish(prefix,report,native,server);}
   return report;
 }
 
@@ -547,7 +552,7 @@ export async function runOwnership(prefix) {
       }finally{await world.close();await page.close();}
     }
     report.remaining=cases.length-report.results.length;assert.deepEqual(studyIdentity(),report.identity);
-  }finally{await native?.close();await server?.close();report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});}
+  }catch(error){report.error=String(error);throw error;}finally{await finish(prefix,report,native,server);}
   return report;
 }
 
@@ -568,6 +573,6 @@ export async function runWrapperProbe(prefix) {
       const after={width:video.getBoundingClientRect().width,selector:parent.querySelector(':scope > video')===video,parentSame:video.parentNode===parent,styleRestored:video.getAttribute('style')===attribute};
       return {before,during,after,requiredInvasiveReparenting:true,restored:after.width===before.width&&after.selector&&after.parentSame&&after.styleRestored};
     });assert.deepEqual(studyIdentity(),report.identity);
-  }finally{await native?.close();await server?.close();report.finished=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});}
+  }catch(error){report.error=String(error);throw error;}finally{await finish(prefix,report,native,server);}
   return report;
 }

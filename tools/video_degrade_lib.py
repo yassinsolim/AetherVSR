@@ -90,6 +90,8 @@ def harvest_patches(
     lr_patch = hr_patch // 2
     hr_names = sorted(n for n in os.listdir(hr_dir) if n.endswith(".png"))
     lr_names = sorted(n for n in os.listdir(lr_dir) if n.endswith(".png"))
+    if len(hr_names) != len(lr_names):
+        raise ValueError(f"{len(hr_names)} HR frames but {len(lr_names)} LR frames; the pairs would be misaligned")
     written = 0
     for hn, ln in zip(hr_names, lr_names):
         hr = read_u8(os.path.join(hr_dir, hn))
