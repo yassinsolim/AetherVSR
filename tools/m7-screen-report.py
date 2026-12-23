@@ -410,7 +410,7 @@ def summarize_arms(models: dict, arms: dict[str, list[str]],
             "seeds": len(values),
             "seedNames": [run["seed"] for run in runs],
             "mean": st.fmean(values),
-            "sd": st.stdev(values) if len(values) > 1 else 0.0,
+            "sd": st.stdev(values) if len(values) > 1 else None,
             "perSeed": values,
             "byCrf": {
                 key: st.fmean([run["byCrf"][key] for run in runs])
@@ -545,7 +545,8 @@ def main() -> int:
     print(f"  {'rung':<6}{'n':>2}{'mean dB':>10}{'sd':>8}   per-seed", file=sys.stderr)
     for rung in ranked:
         row = summary[rung]
-        print(f"  {rung:<6}{row['seeds']:>2}{row['mean']:>10.4f}{row['sd']:>8.4f}   "
+        sd = "n/a" if row["sd"] is None else f"{row['sd']:.4f}"
+        print(f"  {rung:<6}{row['seeds']:>2}{row['mean']:>10.4f}{sd:>8}   "
               f"{' '.join(f'{value:+.4f}' for value in row['perSeed'])}", file=sys.stderr)
     for name, row in stats.items():
         print(f"  {name}: {row['deltaDb']:+.4f} dB  p={row['p']:.3f} "
