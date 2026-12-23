@@ -43,7 +43,7 @@ const apply = async (kind: 'crop' | 'restriction') => {
   try { if (!track?.[method] || !target) throw new Error('Target or method unavailable'); await track[method]!(target);
     ensure(ticket);
     result['outcome'] = 'SUPPORTED'; result['settings'] = track.getSettings(); }
-  catch (error) { result['outcome'] = 'UNSUPPORTED_SAFE'; result['error'] = String(error); }
+  catch (error) { ensure(ticket); result['outcome'] = 'UNSUPPORTED_SAFE'; result['error'] = String(error); }
   evidence[kind] = result; status(); return result;
 };
 document.getElementById('stop')!.addEventListener('click', stop);

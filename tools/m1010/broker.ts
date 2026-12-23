@@ -87,7 +87,12 @@ async function selectFixture(tab: chrome.tabs.Tab | undefined) {
     generation: snapshot.generation, playerDocumentId: null, snapshot, consumedRefetch: false, openingNavigation: true });
   record('registered', player.id, 'awaiting-navigation');
   sourceIds.add(tab.id);
-  await chrome.tabs.update(player.id, { url: chrome.runtime.getURL('acquire.html'), active: true });
+  try { await chrome.tabs.update(player.id, { url: chrome.runtime.getURL('acquire.html'), active: true }); }
+  catch (error) {
+    revoke(player.id);
+    await chrome.tabs.remove(player.id).catch(() => {});
+    throw error;
+  }
   return { ok: true, playerTabId: player.id };
 }
 
