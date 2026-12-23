@@ -11,19 +11,28 @@ const canvas = document.querySelector<HTMLCanvasElement>('canvas')!;
 const file = document.querySelector<HTMLInputElement>('input[type=file]')!;
 const output = document.querySelector<HTMLOutputElement>('output')!;
 let objectUrl: string | null = null;
-let activeCleanup: (() => void) | null = null;
+let activeRun: AbortController | null = null;
 
 file.addEventListener('change', () => {
-  video.pause(); activeCleanup?.();
+  video.pause(); activeRun?.abort(new Error('Local video changed during the check'));
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = file.files?.[0] ? URL.createObjectURL(file.files[0]) : null;
   if (objectUrl) { video.src = objectUrl; video.load(); }
 });
 
 async function smoke(forceCopy = false) {
+  if (activeRun) throw new Error('A WebGPU check is already running');
   if (!objectUrl || video.readyState < 2) throw new Error('Select a decoded local video first');
+  const run = activeRun = new AbortController();
+  try { return await check(forceCopy, run.signal); }
+  catch (error) { run.signal.throwIfAborted(); throw error; }
+  finally { activeRun = null; }
+}
+
+async function check(forceCopy: boolean, signal: AbortSignal) {
   const errors: string[] = [];
   const gpu = await acquireGpu({ optionalFeatures: NEURAL_OPTIONAL_FEATURES });
+  if (signal.aborted) { gpu.device.destroy(); signal.throwIfAborted(); }
   const unwatch = watchDeviceFailures(gpu.device, message => errors.push(message));
   for (const filter of ['internal', 'out-of-memory', 'validation'] as const) gpu.device.pushErrorScope(filter);
   let pendingScopes = 3;
@@ -35,27 +44,28 @@ async function smoke(forceCopy = false) {
     }
   };
   let pipeline: VideoPipeline | null = null, driver: RuntimeDriver | null = null;
-  const cleanup = () => { video.pause(); driver?.destroy(); pipeline?.destroy(); unwatch(); gpu.device.destroy(); activeCleanup = null; };
-  activeCleanup = cleanup;
+  const cleanup = () => { video.pause(); driver?.destroy(); driver = null; pipeline?.destroy(); pipeline = null; unwatch(); gpu.device.destroy(); };
+  signal.addEventListener('abort', cleanup, { once: true });
   try {
     if (!gpu.capabilities.timestampQuery || !gpu.capabilities.externalTexture || gpu.adapterReport.fallbackAdapter) throw new Error('Required native WebGPU capabilities unavailable');
     const model = await loadModel('aethervsr://app/models/production.json');
+    signal.throwIfAborted();
     const neural = new NeuralUpscaler(model);
     pipeline = new VideoPipeline(gpu, video, canvas, new BaselineScaler('catmull-rom'), { forceCopyImport: forceCopy });
     driver = new RuntimeDriver(pipeline, video, true, 'neural');
     driver.setNeuralFactory(() => neural);
     const samples: { ms: number; generation: number; sequence: number }[] = [];
     driver.onSample = sample => { if (sample.neural) samples.push({ ms: sample.ms, generation: sample.generation, sequence: sample.sequence }); };
-    await video.play(); driver.syncActive();
+    await video.play(); signal.throwIfAborted(); driver.syncActive();
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => { clearInterval(poll); reject(new Error('No actual neural timestamp submissions within 12 seconds')); }, 12000);
       const poll = setInterval(() => {
-        if (errors.length || pipeline?.error) { clearTimeout(timeout); clearInterval(poll); reject(new Error(errors.join('; ') || String(pipeline?.error))); }
+        if (signal.aborted || errors.length || pipeline?.error) { clearTimeout(timeout); clearInterval(poll); reject(new Error(errors.join('; ') || String(pipeline?.error))); }
         else if (samples.length >= 8 && pipeline?.currentUpscaler.neural) { clearTimeout(timeout); clearInterval(poll); resolve(); }
       }, 50);
     });
     video.pause(); driver.syncActive();
-    await pipeline.drainTimings(); await gpu.device.queue.onSubmittedWorkDone();
+    await pipeline.drainTimings(); await gpu.device.queue.onSubmittedWorkDone(); signal.throwIfAborted();
     const extent = { width: video.videoWidth, height: video.videoHeight };
     const config = canvas.getContext('webgpu')!.getConfiguration();
     if (!config) throw new Error('No canvas GPU configuration');
@@ -95,4 +105,4 @@ Object.assign(window, { m11Smoke: { run: smoke } });
 document.querySelector('button')!.addEventListener('click', () => {
   void smoke().then(result => { output.value = JSON.stringify(result); }, error => { output.value = String(error); });
 });
-window.addEventListener('pagehide', () => { activeCleanup?.(); video.pause(); if (objectUrl) URL.revokeObjectURL(objectUrl); });
+window.addEventListener('pagehide', () => { activeRun?.abort(new Error('Page closed during the check')); video.pause(); if (objectUrl) URL.revokeObjectURL(objectUrl); });
