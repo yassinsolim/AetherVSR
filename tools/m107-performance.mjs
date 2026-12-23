@@ -167,15 +167,16 @@ export function summarizeCosts(raw) {
   const geometryMs=sum(data.geometry),guardMs=sum(data.guard);
   const delta=(owner,key)=>counterDelta(data.opening.status.details[owner].infrastructure?.[key]??data.opening.status.details[owner][key],
     data.closing.status.details[owner].infrastructure?.[key]??data.closing.status.details[owner][key]);
+  const perSecond=(...values)=>values.includes(null)?null:values.reduce((total,value)=>total+value,0)/seconds;
   return {durationMs:elapsed,nativeCallbackFps:native.nativeCallbackFps,presentedFps:(last.framesPresented-first.framesPresented)/seconds,
     renderedFps:(last.framesRendered-first.framesRendered)/seconds,frames:data.frames.length,
     core:distribution(data.frames.map(row=>row[2])),driver:distribution(data.frames.map(row=>row[1])),attachment:distribution(data.frames.map(row=>row[3])),
     geometry:distribution(data.geometry.map(row=>row[1])),guard:distribution(data.guard.map(row=>row[1])),
     geometryCallsPerSecond:data.geometry.length/seconds,guardCallsPerSecond:data.guard.length/seconds,
     geometryGuardMsPerSecond:(geometryMs+guardMs)/seconds,
-    refreshCallsPerSecond:delta('attachment','refreshCalls')/seconds,
+    refreshCallsPerSecond:perSecond(delta('attachment','refreshCalls')),
     mutationCallsPerSecond:data.mutation?data.mutation.rows.length/seconds:null,mutation:distribution(data.mutation?.rows.map(row=>row[1])??[]),
-    infrastructureMsPerSecond:(delta('infrastructure','discoveryMs')+delta('infrastructure','geometryMs')+delta('attachment','geometryTotalMs'))/seconds,
+    infrastructureMsPerSecond:perSecond(delta('infrastructure','discoveryMs'),delta('infrastructure','geometryMs'),delta('attachment','geometryTotalMs')),
     visibleFraction:data.visibility.length?data.visibility.filter(row=>row[1]).length/data.visibility.length:null,
     visibilitySamples:data.visibility.length,
     deficit:data.closing.attempts-data.opening.attempts-(last.framesRendered-first.framesRendered),

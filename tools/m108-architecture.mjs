@@ -328,7 +328,7 @@ export function summarizeCase(trace,actions,{tetherOnly=false,realPipeline=false
   return {invalid,tetherOnly,samples:trace.rows.length,staleBoundaries:failures.length,firstFailure:failures[0]??null,
     maximumTetherError:trace.rows.some(row=>Number.isFinite(row.tetherError))?Math.max(...trace.rows.filter(row=>Number.isFinite(row.tetherError)).map(row=>row.tetherError)):null,
     semanticMismatchSamples:trace.rows.filter(row=>row.semantic.length).length,actions:outcomes,
-    verdict:invalid?'INVALID':tetherOnly?'CHARACTERIZED':failures.length?'SUPPORTED_STALE':outcomes.every(row=>row.recovered)?outcomes.every(row=>row.outcome==='UNSUPPORTED_SAFE')?'UNSUPPORTED_SAFE':'SUPPORTED_CORRECT':'UNVERIFIED_RECOVERY'};
+    verdict:invalid?'INVALID':tetherOnly?'CHARACTERIZED':failures.length?'SUPPORTED_STALE':outcomes.length&&outcomes.every(row=>row.recovered)?outcomes.every(row=>row.outcome==='UNSUPPORTED_SAFE')?'UNSUPPORTED_SAFE':'SUPPORTED_CORRECT':'UNVERIFIED_RECOVERY'};
 }
 
 export async function runMatrix(prefix,{kind='A',frequency=0,tetherOnly=false,repeats=3}={}) {
