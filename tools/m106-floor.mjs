@@ -9,6 +9,7 @@ import { ROOT, sha256 } from './m10-fixtures.mjs';
 import { verifyBuild, openExtension, bounded, until } from './m10-browser.mjs';
 import { openNativeChrome } from './m9-browser.mjs';
 import { nativeWindow } from './m105-accounting.mjs';
+import { closeThenSave, insideDirectory } from './m10-performance.mjs';
 import { installNativeObserver, installRuntimeCounters, summarizeNative, validateNative, COLUMNS } from './m106-counters.mjs';
 
 export const SOURCE_SHA = '8d81acbe164da1d62b7d0d02a3cc66915c96e8aa90d45cac34d818fc33df1d4a';
@@ -141,7 +142,7 @@ export function bindingNativeFailure(raw) {
 }
 
 export async function runFloor(planPath, prefix, resumePath) {
-  prefix = resolve(prefix); assert(relative(join(ROOT,'.cache/m106'),prefix) && !relative(join(ROOT,'.cache/m106'),prefix).startsWith('..'));
+  prefix = resolve(prefix); assert(insideDirectory(join(ROOT,'.cache/m106'),prefix), 'Output prefix must be inside .cache/m106');
   assert(!existsSync(`${prefix}.json`), 'Never overwrite evidence'); mkdirSync(dirname(prefix), { recursive: true });
   const bytes = readFileSync(planPath), cases = parseFloorPlan(JSON.parse(bytes));
   const production = verifyBuild(false), diagnostic = cases.some(item => item.arm === 'B') ? verifyBuild(true) : null;
@@ -266,7 +267,7 @@ export async function runFloor(planPath, prefix, resumePath) {
     for(const [path,digest]of Object.entries(sourcePins))assert.equal(sha256(readFileSync(join(ROOT,path))),digest);
     assert.equal(sha256(readFileSync(planPath)),report.casesSha256);report.completion='CAPTURED';
   } catch(error) {report.error=String(error);report.completion='UNVERIFIED';throw error;}
-  finally {await native?.close();await server?.close();report.ended=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});}
+  finally {await closeThenSave([native,server],report,()=>{report.ended=new Date().toISOString();writeFileSync(`${prefix}.json`,JSON.stringify(report,null,2),{flag:'wx'});});}
   return report;
 }
 

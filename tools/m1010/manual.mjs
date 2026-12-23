@@ -1,30 +1,36 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { ROOT, sha256 } from '../m10-fixtures.mjs';
 import { nativeWindow } from '../m105-accounting.mjs';
+import { closeThenSave, insideDirectory } from '../m10-performance.mjs';
 import { studyIdentity, openResearch, targetStreamId } from './native.mjs';
 import { startFixtures } from './fixtures.mjs';
 
-const identity = studyIdentity(), native = await openResearch(identity);
-const fixtures = await startFixtures({ extensionOrigins: [`chrome-extension://${native.extensionId}`] });
-let page = await native.context.newPage();
-await nativeWindow(page, native.context);
-await page.goto(`${fixtures.url}?extension=${native.extensionId}`);
-await page.evaluate(() => globalThis.__M1010_SOURCE__.prepare({ mode: 'nocors', asset: 'A' }));
-await page.locator('#play').click(); await page.bringToFront();
-const report = { schemaVersion: 1, phase: 'MANUAL_CONSENT_TOPOLOGY', identity, media: fixtures.media,
-  started: new Date().toISOString(), browser: { version: await native.browser.version(),
-    executableSha256: sha256(readFileSync(native.executable)), policy: 'default; owner operates extension action and permission/capture prompts' }, steps: [] };
-const prefix = process.argv[2] ?? '.cache/m1010/manual-01'; assert(prefix.startsWith('.cache/m1010/') && !existsSync(`${prefix}.json`));
+const prefix = resolve(ROOT, process.argv[2] ?? '.cache/m1010/manual-01');
+assert(insideDirectory(join(ROOT, '.cache/m1010'), prefix) && !existsSync(`${prefix}.json`), 'Use a new output prefix inside .cache/m1010');
+mkdirSync(dirname(prefix), { recursive: true });
+const report = { schemaVersion: 1, phase: 'MANUAL_CONSENT_TOPOLOGY', identity: studyIdentity(), media: null,
+  started: new Date().toISOString(), browser: null, steps: [] };
 const save = () => writeFileSync(`${prefix}.progress.json`, JSON.stringify(report, null, 2));
+let native, fixtures, page, input;
 const player = () => native.context.pages().find(page => page.url() === `chrome-extension://${native.extensionId}/acquire.html`);
 const target = () => native.context.pages().find(page => page.url().startsWith(`chrome-extension://${native.extensionId}/target.html`));
-console.log(JSON.stringify({ ready: true, sourceUrl: page.url(), extensionId: native.extensionId,
-  instruction: 'Owner: use Extensions menu -> AetherVSR M10.10 Research -> Select source and open acquisition. Permission prompts must be operated manually.' }));
-const input = createInterface({ input: process.stdin, output: process.stdout });
 try {
+  native = await openResearch(report.identity);
+  report.browser = { version: await native.browser.version(), executableSha256: sha256(readFileSync(native.executable)),
+    policy: 'default; owner operates extension action and permission/capture prompts' };
+  fixtures = await startFixtures({ extensionOrigins: [`chrome-extension://${native.extensionId}`] });
+  report.media = fixtures.media;
+  page = await native.context.newPage();
+  await nativeWindow(page, native.context);
+  await page.goto(`${fixtures.url}?extension=${native.extensionId}`);
+  await page.evaluate(() => globalThis.__M1010_SOURCE__.prepare({ mode: 'nocors', asset: 'A' }));
+  await page.locator('#play').click(); await page.bringToFront();
+  console.log(JSON.stringify({ ready: true, sourceUrl: page.url(), extensionId: native.extensionId,
+    instruction: 'Owner: use Extensions menu -> AetherVSR M10.10 Research -> Select source and open acquisition. Permission prompts must be operated manually.' }));
+  input = createInterface({ input: process.stdin, output: process.stdout });
   for await (const line of input) {
     let command;
     const step = { at: new Date().toISOString(), command: line }; report.steps.push(step);
@@ -77,9 +83,11 @@ try {
         frameCount: snapshot.frames.length, lastFrame: snapshot.frames.at(-1), events: snapshot.events.slice(-3), grants: step.result.grants } : step.result }));
     console.log('Ready for next bounded controller command; browser consent is never automated.');
   }
-} finally {
-  input.close();
-  await native.close(); await fixtures.close(); report.finished = new Date().toISOString();
-  writeFileSync(`${prefix}.json`, JSON.stringify(report, null, 2), { flag: 'wx' });
+} catch (error) { report.error = String(error); throw error; }
+finally {
+  input?.close();
+  await closeThenSave([native, fixtures], report, () => {
+    report.finished = new Date().toISOString(); writeFileSync(`${prefix}.json`, JSON.stringify(report, null, 2), { flag: 'wx' });
+  });
   console.log(JSON.stringify({ finished: true, saved: `${prefix}.json`, steps: report.steps.length }));
 }
