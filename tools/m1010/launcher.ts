@@ -1,9 +1,8 @@
-document.getElementById('acquire')!.addEventListener('click', () => {
-  void chrome.runtime.sendMessage({ type: 'research.acquire' }).then((result: unknown) => { document.getElementById('status')!.textContent = JSON.stringify(result); });
-});
+function send(message: Record<string, string>): void {
+  const status = document.getElementById('status')!;
+  void chrome.runtime.sendMessage(message).then((result: unknown) => { status.textContent = JSON.stringify(result); },
+    (error: unknown) => { status.textContent = String(error); });
+}
 
-for (const type of ['tab', 'window']) document.getElementById(type)!.addEventListener('click', () => {
-  void chrome.runtime.sendMessage({ type: 'research.open', surface: type }).then((result: unknown) => {
-    document.getElementById('status')!.textContent = JSON.stringify(result);
-  });
-});
+document.getElementById('acquire')!.addEventListener('click', () => { send({ type: 'research.acquire' }); });
+for (const type of ['tab', 'window']) document.getElementById(type)!.addEventListener('click', () => { send({ type: 'research.open', surface: type }); });
