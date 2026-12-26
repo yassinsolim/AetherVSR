@@ -1,10 +1,193 @@
 # BENCHMARKS.md
 
-Every number in this file was measured on the machine described below. Nothing
+Every number in this file was measured on the machine its section names. Nothing
 here is estimated, extrapolated, or carried over from another project. Where a
 measurement could not be taken, the row says so.
 
 See `AGENTS.md` §2 and §3 for the rules this file exists to enforce.
+
+## v2 - Faster shaders and temporal accumulation, RTX 5080
+
+Windows 11 build 26300, Core i9-14900KF, GeForce RTX 5080 16 GB (driver 621.47),
+headless Chrome 159.0.8154.113, WebGPU on D3D12 with `shader-f16` and
+`timestamp-query`. "Old" is `d2c682c`; "new" is `8694ae7`. Nothing here was run on
+Apple hardware, so the effect of either change on the M5 is **not measured**.
+
+### GPU time per 1280x720 -> 2560x1440 frame
+
+Five trials per build, builds alternating. Each trial takes 9 rounds of 200
+timestamped frames after 60 warm-up frames, variants interleaved. The span brackets
+the whole upscale stage from the first convolution (or the baseline's draw) to the
+end of the blit into an offscreen `bgra8unorm` target. Decode, external-texture
+import, page compositing and display are excluded. Values are the median over trials
+of the trial's median, with the lowest and highest trial in brackets.
+
+| Upscaler | Old p50 ms | New p50 ms | Change | Old p95 ms | New p95 ms |
+|---|---:|---:|---:|---:|---:|
+| Bilinear | 0.0128 [0.0128-0.0128] | 0.0127 [0.0127-0.0127] | - | 0.0132 | 0.0132 |
+| Catmull-Rom | 0.0364 [0.0364-0.0365] | 0.0363 [0.0362-0.0363] | - | 0.0371 | 0.0368 |
+| Neural, f16 | 1.0852 [1.0851-1.0852] | **0.8261** [0.8255-0.8268] | **-23.9%** | 1.7489 | 1.4218 |
+| Neural, fp32 | 1.1596 [1.1588-1.1601] | 0.9375 [0.9356-0.9393] | -19.2% | 1.8366 | 1.6151 |
+| Neural + temporal, f16 | n/a | 1.3148 [1.3146-1.3150] | +21.2% vs old f16 | n/a | 2.1242 |
+| Neural + temporal, fp32 | n/a | 1.4119 [1.4102-1.4122] | +21.8% vs old fp32 | n/a | 2.2551 |
+
+The temporal pass costs 0.489 ms, more than the shader work saves. The web harness
+turns it on, so its default frame is slower than before; with it off the frame is
+faster. p95 varies far more between trials than p50 because the desktop and an idle
+local model share this GPU.
+
+The saving comes from two changes. The head folds its nine taps into the four
+distinct source pixels they hit, and the stem reads its input once per workgroup
+tile. Against the old f16 shaders on four frames, the output differs by at most
+1/255 in 0.98% of samples.
+
+Reading storage buffers directly in the body convolutions, with no workgroup tile,
+was faster still (0.8092 against 0.8752 ms, in a run without exclusive use of the
+GPU). It is not shipped: it makes about three times as many buffer reads per pixel,
+and its cost on other GPUs is not measured.
+
+### Real playback, 720p60 H.264
+
+The bundled 4-second clip, looped in the harness at 1440x900, external-texture
+import, f16, headless at 60 Hz. Each configuration has eight 10-second windows over
+four page loads, order rotated. GPU figures cover the last 240 frames of a window
+and here include sampling the external texture. Median over windows, range in
+brackets:
+
+| Configuration | GPU p50 ms | GPU p95 ms | Decoder presented fps | Rendered fps |
+|---|---:|---:|---:|---:|
+| Catmull-Rom, old | 0.059 [0.059-0.060] | 0.061 | 59.64 | 57.37 [46.81-58.84] |
+| Neural, old | 1.077 [1.076-1.077] | 1.130 | 59.55 | 54.95 [51.70-57.24] |
+| Neural, new | 0.822 [0.820-0.823] | 0.994 | 59.60 | 52.32 [43.90-54.86] |
+| Neural + temporal, new | 1.278 [1.276-1.279] | 1.533 | 59.66 | 55.56 [48.35-58.34] |
+| Neural + temporal + slider, new | 1.278 [1.276-1.280] | 1.466 | 59.66 | 55.42 [50.87-58.40] |
+
+**No frame-rate improvement is claimed, and a steady 60 fps was not reached.**
+Every configuration skipped frames, including Catmull-Rom at 0.06 ms, and rendered
+fps does not follow GPU cost: the temporal pass costs more yet rendered more than
+the network alone. The upscaler is therefore not the ceiling in this setup. The
+cause was not found, and a visible window was not tested.
+
+### Quality on held-out clips
+
+18 clips from `data/captured` and `data/captured-faces`, 24 frames each, scored
+against 1440p masters. The inputs are the lossless 720p downscale ("clean") and
+H.264 at three CRFs. No constant was tuned on them, and this is not the 17-clip
+confirmation set used for M5.5. The browser runs the shipped shaders; Python
+computes the scores (`tools/v2/evaluate.py`). Means over clips:
+
+| Input | Upscaler | PSNR dB | SSIM | Flicker | Static flicker | Sharpness |
+|---|---|---:|---:|---:|---:|---:|
+| clean | Bilinear | 35.3873 | 0.9596 | **0.8092** | 0.2163 | 0.7168 |
+| clean | Catmull-Rom | 36.9253 | 0.9714 | 0.8412 | **0.2061** | 0.8067 |
+| clean | Neural, old | 38.5200 | 0.9755 | 0.9611 | 0.2363 | 0.8853 |
+| clean | Neural, new | 38.5198 | 0.9755 | 0.9609 | 0.2358 | 0.8851 |
+| clean | Neural + temporal | **38.5822** | **0.9757** | 0.8626 | 0.2533 | 0.8714 |
+| CRF 18 | Bilinear | 33.7115 | 0.9470 | **1.1363** | **0.3957** | 0.7156 |
+| CRF 18 | Catmull-Rom | 34.5812 | 0.9567 | 1.2036 | 0.4036 | 0.8051 |
+| CRF 18 | Neural, old | 35.9128 | 0.9640 | 1.2498 | 0.3994 | 0.8648 |
+| CRF 18 | Neural, new | 35.9122 | 0.9640 | 1.2494 | 0.3988 | 0.8646 |
+| CRF 18 | Neural + temporal | **36.0276** | **0.9647** | 1.1407 | 0.4009 | 0.8543 |
+| CRF 26 | Bilinear | 32.5548 | 0.9282 | **1.3164** | **0.4365** | 0.6769 |
+| CRF 26 | Catmull-Rom | 33.1172 | 0.9355 | 1.3871 | 0.4437 | 0.7548 |
+| CRF 26 | Neural, old | 34.0216 | 0.9431 | 1.4248 | 0.4446 | 0.8072 |
+| CRF 26 | Neural, new | 34.0210 | 0.9431 | 1.4245 | 0.4441 | 0.8071 |
+| CRF 26 | Neural + temporal | **34.1055** | **0.9440** | 1.3438 | 0.4456 | 0.8012 |
+| CRF 34 | Bilinear | 30.4589 | 0.8879 | **1.5313** | **0.4890** | 0.6079 |
+| CRF 34 | Catmull-Rom | 30.6755 | 0.8910 | 1.5955 | 0.4972 | 0.6655 |
+| CRF 34 | Neural, old | 31.0603 | 0.8964 | 1.6096 | 0.5000 | 0.6928 |
+| CRF 34 | Neural, new | 31.0600 | 0.8964 | 1.6094 | 0.4996 | 0.6927 |
+| CRF 34 | Neural + temporal | **31.0980** | **0.8971** | 1.5704 | 0.5001 | 0.6916 |
+
+- **Flicker** is the mean change of the error from one frame to the next, following
+  the master's motion, in 8-bit levels. Lower is better. A blurrier image can still
+  score lower, so read it next to sharpness.
+- **Static flicker** is the same without motion compensation, only where the
+  master moves less than 0.25 pixels.
+- **Sharpness** is gradient energy relative to the master.
+
+Clips on which the temporal pass improves on the new shaders alone, of 18:
+
+| Input | PSNR | Flicker | Static flicker |
+|---|---:|---:|---:|
+| clean | 13 | 10 | 1 |
+| CRF 18 | 18 | 18 | 8 |
+| CRF 26 | 18 | 18 | 6 |
+| CRF 34 | 18 | 18 | 5 |
+
+What this supports, and what it does not:
+
+- On compressed input, neural output with the temporal pass flickers less than
+  Catmull-Rom. On clean input it still flickers slightly more. Bilinear flickers
+  least everywhere and is much blurrier.
+- It does not steady static areas. There the measure gets slightly worse.
+- The PSNR gain on compressed video is small: 0.12, 0.08 and 0.04 dB.
+- It costs sharpness, between 0.001 and 0.014.
+- The worst clip on clean input loses 0.98 dB
+  (`reunion-artemis-ii-crew-welcomed-home`). On compressed input no clip loses PSNR.
+
+### Ghosting
+
+A 400-pixel object crosses a still wall, scored only on pixels uncovered within
+the last three frames. Error is RMSE in 8-bit levels:
+
+| Speed, output px per frame | Neural | Neural + temporal |
+|---:|---:|---:|
+| 4 | 7.334 | 7.574 |
+| 16 | 5.912 | 5.964 |
+| 48 | 6.013 | 6.037 |
+| 96 | 5.832 | 5.848 |
+
+So ghosting is small but not zero; the largest change to any one sample is 21 to 23
+levels. No trail was visible in the enlarged crops that were inspected. On the first
+frame after a scene cut PSNR moves from 33.735 to 33.68 dB.
+
+### Measured and not shipped
+
+**Heavier or looser history.** Ten development clips, taken from the training pool,
+with an earlier version of the pass that did not adjust history for brightness
+changes. "Trust" is the luma mismatch at which history starts to fade and is dropped.
+
+| Input | Weight, trust | PSNR dB | Flicker | Sharpness |
+|---|---|---:|---:|---:|
+| clean | none | 35.0905 | 1.7059 | 0.8652 |
+| clean | 0.50, 0.008/0.03 | 35.0151 | 1.4947 | 0.8427 |
+| clean | 0.65, 0.008/0.03 | 34.8447 | 1.4916 | 0.8367 |
+| clean | 0.65, 0.004/0.016 | 34.8976 | 1.6050 | 0.8526 |
+| clean | 0.65, 0.016/0.06 | 34.6162 | 1.4908 | 0.8226 |
+| CRF 26 | none | 30.6549 | 2.6989 | 0.7913 |
+| CRF 26 | 0.50, 0.008/0.03 | 30.7753 | 2.3980 | 0.7757 |
+| CRF 26 | 0.65, 0.008/0.03 | 30.7774 | 2.3519 | 0.7718 |
+| CRF 26 | 0.65, 0.004/0.016 | 30.7302 | 2.4871 | 0.7834 |
+| CRF 26 | 0.65, 0.016/0.06 | 30.7584 | 2.3057 | 0.7620 |
+
+**Deblocking, deringing and detail clamping.** Four development clips, without the
+temporal pass, filters simulated in Python around the shipped network. PSNR in dB,
+with sharpness in brackets:
+
+| Filter | clean | CRF 18 | CRF 26 | CRF 34 |
+|---|---:|---:|---:|---:|
+| None | 35.2963 (0.8686) | 32.5058 (0.8313) | 29.7716 (0.7755) | 26.1501 (0.6535) |
+| Before: bilateral | 35.1601 (0.8552) | 32.4700 (0.8179) | 29.7663 (0.7638) | 26.1561 (0.6442) |
+| Before: directional dering | 35.0096 (0.8414) | 32.4078 (0.8047) | 29.7506 (0.7527) | not measured |
+| After: bilateral | 35.2228 (0.8441) | 32.4848 (0.8078) | 29.7676 (0.7547) | 26.1527 (0.6373) |
+| After: clamp to source 3x3 range | 35.1412 (0.8241) | 32.3990 (0.7956) | 29.7265 (0.7487) | 26.1521 (0.6390) |
+| After: same clamp, 10 levels of slack | 35.3235 (0.8598) | 32.5096 (0.8245) | 29.7720 (0.7708) | 26.1525 (0.6514) |
+| After: residual coring | 35.6044 (0.8682) | 32.5122 (0.8351) | 29.7561 (0.7784) | 26.1431 (0.6576) |
+| After: blend 15% Catmull-Rom | 35.6052 (0.8479) | 32.5778 (0.8140) | 29.7949 (0.7621) | 26.1664 (0.6459) |
+
+No filter gains more than 0.08 dB on compressed input. The clamp with slack gains
+at most 0.004 dB there. The blend gains the most, but it lowers PSNR on the faces
+clip at every CRF and costs 0.008 to 0.021 of sharpness. No restoration stage ships.
+
+### Reproducing v2
+
+```bash
+python tools/v2/prepare.py test --root clips
+python tools/v2/prepare.py dev --root clips
+python tools/v2/evaluate.py quality --root clips/test --variants catmull-rom neural 'temporal={"temporal":true}' --out quality.json
+python tools/v2/evaluate.py perf --root clips/dev --variants bilinear catmull-rom neural 'temporal={"temporal":true}' --out perf.json
+```
 
 ## M13 Phase 2 - Native Local Playback, Partial
 
@@ -3030,6 +3213,8 @@ Query parameters make a run reproducible from a URL:
 | `clip` | absolute path under `/media/...` | Selects the clip |
 | `filter` | `catmull-rom`, `bilinear` | Selects the upscaler |
 | `import` | `copy` | Forces the copy fallback path |
+| `compare` | `off` | Hides the before/after slider and skips its extra draw |
+| `stabilise` | `off` | Starts with the temporal pass off |
 
 Example — the first row of the 60 fps table:
 

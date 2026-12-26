@@ -29,18 +29,18 @@ export interface StemShaderConfig {
  * against this, but it writes and re-reads a whole activation buffer for no
  * arithmetic reason.
  *
- * Reading the texture directly costs nine `textureLoad`s per output pixel, and
- * those nine feed *every* output channel — with `outChannels` 16 that is 144
- * multiply-accumulates per texel fetched. The stem is nowhere near
- * bandwidth-bound, so folding the conversion into it should be close to free.
- * Should be: the point of writing both is to find out.
+ * ## Staging
+ *
+ * The kernel footprints of neighbouring outputs overlap almost entirely, so each
+ * workgroup loads its texels once into workgroup memory, already normalised, and
+ * every invocation convolves from there. At a 5x5 kernel, a 2x2 block and an 8x8
+ * workgroup that is 400 texture loads per 256 outputs instead of 6400.
  *
  * ## Weight layout
  *
  * `array<vec4<T>>` indexed `[oc * 9 + tap]`, each vector holding
- * `(wr, wg, wb, 0)`. A texture fetch already returns `vec4(r, g, b, a)`, so one
- * `dot` consumes a whole tap for one output channel and the alpha lane falls
- * out at zero weight. No channel loop, no swizzling.
+ * `(wr, wg, wb, 0)`. One `dot` of a staged RGB texel consumes a whole tap for one
+ * output channel. No channel loop, no swizzling.
  *
  * ## Padding
  *
@@ -70,6 +70,8 @@ export function buildStemShader(config: StemShaderConfig): string {
   const V = `vec4<${T}>`;
   const enable = useF16 ? 'enable f16;\n' : '';
   const groups = outChannels / 4;
+  const tileW = tileX * blockX + 2 * pad;
+  const tileH = tileY * blockY + 2 * pad;
   const each = <R,>(n: number, f: (k: number) => R): R[] => Array.from({ length: n }, (_, k) => f(k));
 
   const activate = (expr: string): string => {
@@ -90,20 +92,20 @@ export function buildStemShader(config: StemShaderConfig): string {
     ).join('\n'),
   ).join('\n');
 
-  // One fetch per (row, column, tap), reused across every output channel.
+  // One staged texel per (row, column, tap), reused across every output channel.
   const macBody = each(blockY, (m) =>
     each(blockX, (i) => {
-      const fetch = `      let s${m}_${i} = fetch(baseX + ${i}i, baseY + ${m}i, kx, ky);`;
+      const load = `      let s${m}_${i} = tile[at + ${m * tileW + i}u];`;
       const dots = each(outChannels, (oc) => `      acc${oc}_${m}_${i} += dot(w${oc}, s${m}_${i});`).join(
         '\n',
       );
-      return `${fetch}\n${dots}`;
+      return `${load}\n${dots}`;
     }).join('\n'),
   ).join('\n');
 
   const weightLoads = each(
     outChannels,
-    (oc) => `      let w${oc} = weights[${oc}u * TAPS + tap];`,
+    (oc) => `      let w${oc} = weights[${oc}u * TAPS + tap].xyz;`,
   ).join('\n');
 
   const stores = each(blockY, (m) => {
@@ -121,11 +123,12 @@ export function buildStemShader(config: StemShaderConfig): string {
 
   return /* wgsl */ `${enable}
 const OUT_C: u32 = ${outChannels}u;
-const KERNEL: i32 = ${kernel};
-const PAD: i32 = ${pad};
+const KERNEL: u32 = ${kernel}u;
 const TAPS: u32 = ${taps}u;
 const BLOCK_X: u32 = ${blockX}u;
 const BLOCK_Y: u32 = ${blockY}u;
+const TILE_W: u32 = ${tileW}u;
+const TILE_N: u32 = ${tileW * tileH}u;
 
 struct Params {
   width: u32,
@@ -144,42 +147,40 @@ struct Params {
 @group(0) @binding(3) var<storage, read_write> output: array<${V}>;
 @group(0) @binding(4) var<uniform> params: Params;
 
-var<private> W: u32;
-var<private> H: u32;
-
-// Zero outside the image, matching Conv2d(padding=1).
-fn fetch(px: i32, py: i32, kx: i32, ky: i32) -> ${V} {
-  let sx = px + kx - PAD;
-  let sy = py + ky - PAD;
-  if (sx < 0 || sy < 0 || sx >= i32(W) || sy >= i32(H)) {
-    return ${V}(${T}(0.0));
-  }
-  let raw = textureLoad(src, vec2i(sx, sy), 0);
-  let norm = (raw - params.mean) * params.scale;
-  // Alpha is forced to zero rather than trusted: a decoder surface may deliver
-  // anything there, and the weight lane that would multiply it is also zero, so
-  // this only guards against NaN propagating out of an undefined alpha.
-  return ${V}(${T}(norm.r), ${T}(norm.g), ${T}(norm.b), ${T}(0.0));
-}
+var<workgroup> tile: array<vec3<${T}>, ${tileW * tileH}>;
 
 @compute @workgroup_size(${tileX}, ${tileY}, 1)
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-  W = params.width;
-  H = params.height;
+fn main(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+  @builtin(local_invocation_index) lindex: u32,
+  @builtin(workgroup_id) wid: vec3u,
+) {
+  let W = params.width;
+  let H = params.height;
+
+  // Zero outside the image, matching Conv2d(padding=pad). Only RGB is staged: a
+  // decoder surface may deliver anything in alpha.
+  let origin = vec2i(wid.xy * vec2u(${tileX * blockX}u, ${tileY * blockY}u)) - ${pad};
+  for (var i = lindex; i < TILE_N; i += ${tileX * tileY}u) {
+    let p = origin + vec2i(i32(i % TILE_W), i32(i / TILE_W));
+    var v = vec3<${T}>();
+    if (all(p >= vec2i(0)) && p.x < i32(W) && p.y < i32(H)) {
+      v = vec3<${T}>((textureLoad(src, p, 0).rgb - params.mean.rgb) * params.scale.rgb);
+    }
+    tile[i] = v;
+  }
+  workgroupBarrier();
 
   let x = gid.x * BLOCK_X;
   let outY = gid.y * BLOCK_Y;
-  if (x >= W || outY >= H) {
-    return;
-  }
-  let baseX = i32(x);
-  let baseY = i32(outY);
 
 ${accDecl}
 
-  for (var ky: i32 = 0; ky < KERNEL; ky = ky + 1) {
-    for (var kx: i32 = 0; kx < KERNEL; kx = kx + 1) {
-      let tap = u32(ky * KERNEL + kx);
+  for (var ky = 0u; ky < KERNEL; ky++) {
+    for (var kx = 0u; kx < KERNEL; kx++) {
+      let tap = ky * KERNEL + kx;
+      let at = (lid.y * BLOCK_Y + ky) * TILE_W + lid.x * BLOCK_X + kx;
 ${weightLoads}
 ${macBody}
     }

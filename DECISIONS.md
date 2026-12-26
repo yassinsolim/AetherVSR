@@ -1922,3 +1922,51 @@ sweep is permitted. MTKView provides the drawable; host-time display scheduling
 and bounded in-flight work preserve media identity. Protocol and current Apple
 documentation are recorded in docs/M13-PHASE2-PLAN.md. Apple system frameworks,
 no new external library and no copied Apple example implementation.
+
+## ADR-0063 - Motion-compensated temporal accumulation inside the neural stage
+
+**Status:** accepted for the web harness; off by default for every other consumer.
+
+The network sees one frame at a time, so its output flickers more than
+Catmull-Rom's. `TemporalStabiliser` blends each upscaled frame with the previous
+result, reprojected along motion estimated from the decoded frames themselves.
+
+It runs between the head and the blit of `NeuralUpscaler`, not as a pipeline
+stage: it needs both the low-resolution source and the upscaled frame, and no
+other stage holds both. Acquisition, import and presentation are unchanged. The
+whole-stage GPU span includes it.
+
+Three rules decide what history may do, because a visible ghost is worse than
+flicker:
+
+- Trust is measured, not assumed. Each source pixel compares its neighbourhood
+  with the one its motion vector points at. A mismatch passes the new frame
+  through, which also covers scene cuts, seeks and uncovered background without
+  a reset signal.
+- History is clamped to one standard deviation around the new frame's 3x3 mean.
+- History never outweighs the new frame. Longer accumulation lowered flicker no
+  further on clean video and cost PSNR.
+
+A trained recurrent network could do better, but needs a new model, a new export
+and a new qualification. This pass changes no weight.
+
+Extension and desktop keep it off. Their qualification evidence is for the
+unstabilised output on Apple hardware, and this pass has not been measured there.
+It adds 82,368,000 bytes of textures at 720p input.
+
+Rejected on measurements, recorded in BENCHMARKS.md: deblocking or deringing
+the decoded frame before the network, and filtering, clamping or coring the
+network's output or blending Catmull-Rom into it.
+
+## ADR-0064 - Reference draw for the before/after view
+
+**Status:** accepted for the web harness.
+
+`CompareUpscaler` wraps the active upscaler and draws the same imported frame
+through a `BaselineScaler` into a second canvas, in the same submission. Two
+players or two pipelines would drift apart by a frame; one submission cannot.
+It is an `Upscaler`, so the pipeline does not know a comparison exists.
+
+The second draw is untimed: the reported GPU time stays that of the upscaler on
+show, and the real GPU load while comparing is higher by one baseline draw.
+Benchmark runs (`runtime-bench=1`) disable it.

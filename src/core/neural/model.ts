@@ -72,7 +72,7 @@ export interface PackedModel {
   /** One entry per body layer, tap-major grouped vec4. */
   readonly bodyWeights: readonly Float32Array<ArrayBuffer>[];
   readonly bodyBias: readonly Float32Array<ArrayBuffer>[];
-  /** `[colour][ic/4][tap]` vec4. */
+  /** `[ic/4][parity][tap]` vec4 columns of RGB, folded for the 2x upsample. */
   readonly headWeights: Float32Array<ArrayBuffer>;
   readonly headBias: Float32Array<ArrayBuffer>;
 }

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -20,7 +20,7 @@ export function verifyProductionModel(bytes) {
 export async function buildExtension({ contentEntry = 'src/extension/content.ts', outdir, test = false } = {}) {
   if (typeof test !== 'boolean') throw new Error('test must be a boolean.');
   const output = resolve(ROOT, outdir ?? (test ? 'dist-extension-test' : 'dist-extension'));
-  if (output === resolve(ROOT) || relative(output, resolve(ROOT)).split('/')[0] !== '..') {
+  if (output === resolve(ROOT) || relative(output, resolve(ROOT)).split(sep)[0] !== '..') {
     throw new Error('Output must not contain the source repository.');
   }
   const lock = join(tmpdir(), `aethervsr-extension-${hash(resolve(ROOT)).slice(0, 16)}.lock`);

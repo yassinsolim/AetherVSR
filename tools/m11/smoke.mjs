@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { resolve, join, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const git = args => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
 export async function runSmoke(directory) {
   const output = resolve(ROOT, directory);
-  assert(output.startsWith(resolve(ROOT, '.cache/m11') + '/') || output.startsWith(resolve(ROOT, '.cache/m12') + '/'));
+  assert(output.startsWith(resolve(ROOT, '.cache/m11') + sep) || output.startsWith(resolve(ROOT, '.cache/m12') + sep));
   assert(!existsSync(output), 'Native smoke attempt directory must be new');
   assert.equal(git(['status', '--porcelain']), '', 'Commit and review source before native smoke');
   mkdirSync(output, { recursive: true });

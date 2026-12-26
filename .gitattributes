@@ -1,0 +1,2 @@
+# The extension payload is pinned by hash; CRLF checkouts on Windows change its bytes.
+* text=auto eol=lf

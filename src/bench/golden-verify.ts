@@ -205,13 +205,12 @@ export async function verifyGolden(
   });
   const headSource = buildUpsampleHeadShader({
     inChannels: c,
-    scale: 2,
     useF16,
     format: 'rgba8unorm',
-    blockX: 2,
+    blockX: 4,
     blockY: 4,
     tileX: 8,
-    tileY: 4,
+    tileY: 8,
     globalResidual: true,
   });
   const headPipe = device.createComputePipeline({
@@ -312,7 +311,7 @@ export async function verifyGolden(
       ],
     }),
   );
-  headPass.dispatchWorkgroups(Math.ceil((W * 2) / 16), Math.ceil((H * 2) / 16), 1);
+  headPass.dispatchWorkgroups(Math.ceil((W * 2) / 32), Math.ceil((H * 2) / 32), 1);
   headPass.end();
   encoder.copyTextureToBuffer({ texture: outTex }, { buffer: outReadback, bytesPerRow: outBytesPerRow }, {
     width: W * 2,
@@ -332,7 +331,7 @@ export async function verifyGolden(
         { binding: 5, resource: srcTex.createView() },
       ],
     }));
-    floatPass.dispatchWorkgroups(Math.ceil((W * 2) / 16), Math.ceil((H * 2) / 16), 1);
+    floatPass.dispatchWorkgroups(Math.ceil((W * 2) / 32), Math.ceil((H * 2) / 32), 1);
     floatPass.end();
     encoder.copyTextureToBuffer({ texture: floatOutTex }, { buffer: floatReadback, bytesPerRow: floatBytesPerRow }, {
       width: W * 2, height: H * 2,

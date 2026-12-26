@@ -26,7 +26,9 @@ failed the registered gates. Foreground performance, neural30, all 60 FPS timing
 and the ten-minute soak remain unqualified or `NOT_RUN`; no favorable rerun was
 performed. Both native test clips lack audio tracks, so audible playback and A/V
 synchronization are not qualified by those tests. No Phase 3 or capture
-integration has started. NVIDIA/AMD/Intel hardware remains unqualified.
+integration has started. The browser pipeline has been measured on one Windows 11
+/ GeForce RTX 5080 desktop ([v2 benchmarks](BENCHMARKS.md)); every other NVIDIA,
+AMD or Intel GPU remains unqualified.
 
 [Benchmarks and measurement scopes](BENCHMARKS.md) | [Roadmap](ROADMAP.md) |
 [Architecture](ARCHITECTURE.md) | [Engineering rules](AGENTS.md)
@@ -78,6 +80,16 @@ Open the printed URL. A bundled clip loads automatically; the clip picker
 accepts local video. The harness is a development and measurement surface,
 not the primary product. [Unpacked extension setup](#install-the-unpacked-extension)
 is documented below with its compatibility limits.
+
+- **Before/after slider.** Drag across the picture, or focus the divider and use
+  the arrow keys. The left side is Catmull-Rom scaling of the same video frame.
+  It works while paused and at 100% and 200% zoom.
+- **Telemetry.** The overlay shows GPU time for the enhancement stage, frame
+  rate and skipped frames. GPU time needs `timestamp-query` and otherwise reads
+  "not measured". It excludes the slider's extra Catmull-Rom draw.
+- **Stabilise.** Toggles the temporal pass, which reduces frame-to-frame flicker.
+  It is on in this harness and off by default in the desktop player and the
+  extension, whose timing was qualified without it.
 
 ## Milestone History
 
@@ -237,7 +249,9 @@ graph is unchanged; only the weights differ.
 size: at equal optimizer updates, twelve times the data is worth only +0.10 dB
 and that is not statistically established. Two content classes are negative at
 heavy compression (motion −0.09 dB, texture −0.01 dB, both on two clips). The
-model remains **less temporally stable than Catmull-Rom**. Faces are measured
+model alone remains **less temporally stable than Catmull-Rom**; the optional
+temporal pass narrows that on uncompressed input and reverses it on compressed
+input ([v2 benchmarks](BENCHMARKS.md)). Faces are measured
 only on a narrow eight-clip set, of which three survive a creator-disjoint
 filter. Most per-class results rest on two clips and are indicative only.
 
@@ -340,11 +354,13 @@ playback, audio, source, seeking and controls: no page-owned node, style or medi
 attribute is modified, replaced or reparented; only extension-owned DOM is added
 and removed.
 
-The production extension payload remains byte-identical to the M13 Phase 2
-freeze: SHA256 `46cebd53b7665ce48772792d2ec2eb73057e915d93ef76374900f30a159ac551`.
-The unchanged 6,291-parameter C16D2 model SHA256 is
-`d76fae7a295cdcdaecb44e39f8c87ff68a59ca1e07fc7cfc347d252d3cad358a`.
-[Payload verification](results/m13-phase2-verification.json). This is a
+The production extension payload SHA256 is
+`7bf29eeea3a22d8ef61f05852edb1bf94f0885aafd12939159062ae8e44addd3`. It carries
+the faster shaders described in [BENCHMARKS.md](BENCHMARKS.md), so it is no longer
+the payload [verified at the M13 Phase 2 freeze](results/m13-phase2-verification.json);
+that verification has not been repeated on Apple hardware. The 6,291-parameter
+C16D2 model is unchanged: SHA256
+`d76fae7a295cdcdaecb44e39f8c87ff68a59ca1e07fc7cfc347d252d3cad358a`. This is a
 load-unpacked MVP, not store publication or broad player compatibility.
 
 ## Development Commands
@@ -382,6 +398,8 @@ npm run build
 | `clip` | a path under `/media/...` | Selects the clip |
 | `filter` | `catmull-rom`, `bilinear` | Selects the upscaler |
 | `import` | `copy` | Forces the copy fallback import path |
+| `compare` | `off` | Hides the before/after slider and skips its extra draw |
+| `stabilise` | `off` | Starts with the temporal pass off |
 
 ```
 http://127.0.0.1:5173/?clip=/media/aethervsr-testclip-720p60-h264.mp4&filter=catmull-rom

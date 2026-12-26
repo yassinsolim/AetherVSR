@@ -265,6 +265,7 @@ async function checkDesktopParity(source: string): Promise<void> {
   const { execFileSync } = await import('node:child_process');
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
+    import { resolve } from 'node:path';
     import { PARITY_CASES, compareParityCase, summarizeParity, parityOutput, runParity } from './tools/m11/parity.mjs';
     const modelJsonSha256 = 'a'.repeat(64);
     const frame = (width, height) => ({ width, height, byteCount: width * height * 4, sha256: 'b'.repeat(64),
@@ -320,7 +321,7 @@ describe('M11 paused desktop parity (offline evidence tests)', () => {
   `));
 
   it('rejects escaped, shared-build and malformed output or ledger inputs before any launch', async () => checkDesktopParity(`
-    assert(parityOutput().endsWith('/.cache/m11/parity-01'));
+    assert.equal(parityOutput(), resolve('.cache/m11/parity-01'));
     for (const directory of ['', 'results/parity', '.cache/m11', '.cache/m11/../outside',
       '.cache/m11/parity-app', '.cache/m11/parity-app/nested']) {
       assert.throws(() => parityOutput(directory));
