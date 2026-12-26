@@ -321,13 +321,12 @@ export class NeuralUpscaler implements Upscaler {
       label: 'aethervsr:nn:head',
       code: buildUpsampleHeadShader({
         inChannels: c,
-        scale: 2,
         useF16: this.useF16,
         format: 'rgba8unorm',
-        blockX: 2,
+        blockX: 4,
         blockY: 4,
         tileX: 8,
-        tileY: 4,
+        tileY: 8,
         globalResidual: true,
       }),
     });
@@ -397,7 +396,7 @@ export class NeuralUpscaler implements Upscaler {
 
     this.stemDispatch = [Math.ceil(source.width / 16), Math.ceil(source.height / 16)];
     this.bodyDispatch = [Math.ceil(source.width / 16), Math.ceil(source.height / 8), 1];
-    this.headDispatch = [Math.ceil((source.width * 2) / 16), Math.ceil((source.height * 2) / 16)];
+    this.headDispatch = [Math.ceil((source.width * 2) / 32), Math.ceil((source.height * 2) / 32)];
 
     const ingestBytes = pixels * (this.options.ingestFormat === 'rgba8unorm' ? 4 : 8);
     const outputBytes = pixels * 4 * 4;
