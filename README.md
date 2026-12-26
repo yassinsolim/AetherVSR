@@ -26,7 +26,9 @@ failed the registered gates. Foreground performance, neural30, all 60 FPS timing
 and the ten-minute soak remain unqualified or `NOT_RUN`; no favorable rerun was
 performed. Both native test clips lack audio tracks, so audible playback and A/V
 synchronization are not qualified by those tests. No Phase 3 or capture
-integration has started. NVIDIA/AMD/Intel hardware remains unqualified.
+integration has started. The browser pipeline has been measured on one Windows 11
+/ GeForce RTX 5080 desktop ([v2 benchmarks](BENCHMARKS.md)); every other NVIDIA,
+AMD or Intel GPU remains unqualified.
 
 [Benchmarks and measurement scopes](BENCHMARKS.md) | [Roadmap](ROADMAP.md) |
 [Architecture](ARCHITECTURE.md) | [Engineering rules](AGENTS.md)
@@ -247,7 +249,9 @@ graph is unchanged; only the weights differ.
 size: at equal optimizer updates, twelve times the data is worth only +0.10 dB
 and that is not statistically established. Two content classes are negative at
 heavy compression (motion −0.09 dB, texture −0.01 dB, both on two clips). The
-model remains **less temporally stable than Catmull-Rom**. Faces are measured
+model alone remains **less temporally stable than Catmull-Rom**; the optional
+temporal pass narrows that on uncompressed input and reverses it on compressed
+input ([v2 benchmarks](BENCHMARKS.md)). Faces are measured
 only on a narrow eight-clip set, of which three survive a creator-disjoint
 filter. Most per-class results rest on two clips and are indicative only.
 

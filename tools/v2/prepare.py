@@ -11,7 +11,8 @@ Uses the geometry, colour contract, start times and H.264 settings of
 The two sets have different roles and must not be mixed:
 
 * `dev`   - clips from the *training* pool. Every constant was tuned on these.
-* `test`  - the frozen 17-clip captured set. Reported, never tuned on.
+* `test`  - the 18 clips of `data/captured` and `data/captured-faces`. Reported,
+  never tuned on. Not the 17-clip confirmation set of M5.5, which stays untouched.
 """
 
 from __future__ import annotations
