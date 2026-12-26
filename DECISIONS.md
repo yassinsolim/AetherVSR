@@ -1957,3 +1957,16 @@ It adds 82,368,000 bytes of textures at 720p input.
 Rejected on measurements, recorded in BENCHMARKS.md: deblocking or deringing
 the decoded frame before the network, and filtering, clamping or coring the
 network's output or blending Catmull-Rom into it.
+
+## ADR-0064 - Reference draw for the before/after view
+
+**Status:** accepted for the web harness.
+
+`CompareUpscaler` wraps the active upscaler and draws the same imported frame
+through a `BaselineScaler` into a second canvas, in the same submission. Two
+players or two pipelines would drift apart by a frame; one submission cannot.
+It is an `Upscaler`, so the pipeline does not know a comparison exists.
+
+The second draw is untimed: the reported GPU time stays that of the upscaler on
+show, and the real GPU load while comparing is higher by one baseline draw.
+Benchmark runs (`runtime-bench=1`) disable it.

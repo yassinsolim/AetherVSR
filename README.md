@@ -79,6 +79,16 @@ accepts local video. The harness is a development and measurement surface,
 not the primary product. [Unpacked extension setup](#install-the-unpacked-extension)
 is documented below with its compatibility limits.
 
+- **Before/after slider.** Drag across the picture, or focus the divider and use
+  the arrow keys. The left side is Catmull-Rom scaling of the same video frame.
+  It works while paused and at 100% and 200% zoom.
+- **Telemetry.** The overlay shows GPU time for the enhancement stage, frame
+  rate and skipped frames. GPU time needs `timestamp-query` and otherwise reads
+  "not measured". It excludes the slider's extra Catmull-Rom draw.
+- **Stabilise.** Toggles the temporal pass, which reduces frame-to-frame flicker.
+  It is on in this harness and off by default in the desktop player and the
+  extension, whose timing was qualified without it.
+
 ## Milestone History
 
 <details>
@@ -382,6 +392,8 @@ npm run build
 | `clip` | a path under `/media/...` | Selects the clip |
 | `filter` | `catmull-rom`, `bilinear` | Selects the upscaler |
 | `import` | `copy` | Forces the copy fallback import path |
+| `compare` | `off` | Hides the before/after slider and skips its extra draw |
+| `stabilise` | `off` | Starts with the temporal pass off |
 
 ```
 http://127.0.0.1:5173/?clip=/media/aethervsr-testclip-720p60-h264.mp4&filter=catmull-rom

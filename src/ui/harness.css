@@ -31,7 +31,7 @@ body {
 .bar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 8px 14px;
   padding: 8px 14px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
@@ -44,7 +44,8 @@ body {
   color: var(--accent);
 }
 
-.milestone {
+.runtime-state {
+  margin-left: auto;
   color: var(--dim);
 }
 
@@ -66,6 +67,10 @@ button {
   padding: 3px 6px;
 }
 
+input[type='file'] {
+  width: 210px;
+}
+
 button {
   cursor: pointer;
 }
@@ -76,11 +81,17 @@ button:hover {
 
 .stage {
   position: relative;
-  display: grid;
-  place-items: center;
   overflow: hidden;
-  padding: 12px;
   min-height: 0;
+}
+
+.viewport {
+  container-type: size;
+  display: grid;
+  place-items: safe center;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
 }
 
 /*
@@ -88,13 +99,108 @@ button:hover {
  * rules only letterbox it into the viewport. Sizing the backing store from CSS
  * or devicePixelRatio would silently change the scale factor being measured.
  */
-#output {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
+.viewer {
+  --split: 50%;
+  --width: 16;
+  --height: 9;
+  position: relative;
+  width: min(100cqw, 100cqh * var(--width) / var(--height));
+  aspect-ratio: var(--width) / var(--height);
+  overflow: hidden;
   background: #000;
-  border: 1px solid var(--line);
-  image-rendering: auto;
+}
+
+.viewer[data-zoom] {
+  width: calc(var(--width) * var(--zoom) * 1px);
+}
+
+.viewer canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.viewer[data-pixels] canvas {
+  image-rendering: pixelated;
+}
+
+.viewer .reference {
+  clip-path: inset(0 calc(100% - var(--split)) 0 0);
+}
+
+.viewer:not([data-split]) > :not(#output) {
+  display: none;
+}
+
+.split-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  appearance: none;
+  cursor: ew-resize;
+}
+
+/* A 1px thumb keeps the pointer and the divider aligned across the full width. */
+.split-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 1px;
+  height: 100%;
+}
+
+.split-range::-moz-range-thumb {
+  width: 1px;
+  height: 100%;
+  border: 0;
+}
+
+.divider {
+  position: absolute;
+  inset: 0 auto 0 var(--split);
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  box-shadow: 0 0 6px rgb(0 0 0 / 70%);
+  pointer-events: none;
+}
+
+.divider::after {
+  content: '◂ ▸';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  padding: 6px 9px;
+  border-radius: 999px;
+  background: #fff;
+  color: #0b0d10;
+  line-height: 1;
+  white-space: nowrap;
+  translate: -50% -50%;
+}
+
+.split-range:focus-visible + .divider::after {
+  outline: 3px solid var(--accent);
+}
+
+.side {
+  position: absolute;
+  top: 12px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgb(8 10 13 / 78%);
+  pointer-events: none;
+}
+
+/* Each label sits on its own side of the divider and is clipped with it. */
+.before {
+  right: calc(100% - var(--split) + 12px);
+}
+
+.after {
+  left: calc(var(--split) + 12px);
 }
 
 #source {
@@ -103,10 +209,15 @@ button:hover {
 
 .status {
   position: absolute;
-  inset: auto 0 12px 0;
+  right: 14px;
+  bottom: 14px;
+  max-width: 50%;
   margin: 0;
-  text-align: center;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgb(8 10 13 / 78%);
   color: var(--dim);
+  pointer-events: none;
 }
 
 .status[data-level='error'] {
@@ -117,12 +228,39 @@ button:hover {
   color: var(--warn);
 }
 
+.hud {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  background: rgb(8 10 13 / 92%);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.hud strong {
+  color: var(--accent);
+  font-size: 26px;
+  line-height: 1.15;
+}
+
+.hud-graph {
+  width: 220px;
+  height: 40px;
+}
+
 .overlay {
   position: absolute;
-  top: 20px;
-  left: 20px;
+  top: 48px;
+  right: 14px;
   padding: 10px 12px;
-  background: rgb(8 10 13 / 82%);
+  background: rgb(8 10 13 / 92%);
   border: 1px solid var(--line);
   border-radius: 6px;
   backdrop-filter: blur(3px);
