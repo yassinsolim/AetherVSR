@@ -251,7 +251,12 @@ class Runner:
         # Only processes this object started.
         for proc in (self.chrome, self.vite):
             proc.terminate()
-            proc.wait(timeout=20)
+        for proc in (self.chrome, self.vite):
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                # Seen once on a busy GPU: a terminated Chrome that the driver held on to.
+                print(f"process {proc.pid} is still exiting", file=sys.stderr)
         self.httpd.shutdown()
         time.sleep(1)
         shutil.rmtree(self.profile, ignore_errors=True)
@@ -356,12 +361,12 @@ def main() -> int:
                         "samples": args.samples}, 900)
             data = runner.perf or []
             text = perf_summary(data, labels)
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump({"commit": commit, "browser": runner.hello, "variants": variants, "clips": clips, "rows": data}, fh)
+        print(text)
     finally:
         runner.close()
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
-    with open(args.out, "w", encoding="utf-8") as fh:
-        json.dump({"commit": commit, "browser": runner.hello, "variants": variants, "clips": clips, "rows": data}, fh)
-    print(text)
     return 0
 
 
