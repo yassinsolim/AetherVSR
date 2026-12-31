@@ -9,10 +9,11 @@ import math
 import os
 from pathlib import Path
 import re
-import selectors
 import subprocess
 import sys
+import threading
 import time
+from typing import Any, BinaryIO
 from datetime import datetime, timezone
 from collections import Counter
 from contextlib import contextmanager
@@ -561,6 +562,18 @@ def clean_training_sources(root: Path, code: dict) -> None:
         committed_bytes(root, "HEAD", name)
 
 
+def python_binary_sha256() -> str:
+    """SHA-256 of the interpreter binary itself, not its launcher.
+
+    ``sys.executable`` can be an app-execution alias (the Windows Store shim),
+    a zero-length reparse point that no tool can open for reading; the real
+    binary is the packaged one inside ``sys.base_prefix``."""
+    binary = Path(sys.executable)
+    if binary.stat().st_size == 0:
+        binary = Path(sys.base_prefix) / binary.name
+    return sha256(binary)
+
+
 def machine_toolchain() -> dict:
     import platform
     import PIL
@@ -576,7 +589,7 @@ def machine_toolchain() -> dict:
             "memoryBytes": int(output("sysctl", "-n", "hw.memsize")),
             "os": output("sw_vers"), "architecture": platform.machine(),
             "python": platform.python_version(), "pythonExecutable": Path(sys.executable).name,
-            "pythonExecutableSha256": sha256(Path(sys.executable)),
+            "pythonExecutableSha256": python_binary_sha256(),
             "torch": str(torch.__version__), "numpy": numpy.__version__, "pillow": PIL.__version__,
             "mpsAvailable": torch.backends.mps.is_available()}
 
@@ -689,27 +702,40 @@ def run_command(plan: dict, registered: dict, seed: int, rung: str, *, smoke: bo
     return command + (["--m8-smoke"] if smoke else [])
 
 
-def run_logged(command: list[str], root: Path, stdout: Path, stderr: Path) -> tuple[int, float]:
+def run_logged(command: list[str], root: Path, stdout: Path, stdout_name: str, stderr: Path,
+               stderr_name: str) -> tuple[int, float]:
+    """Run ``command`` with its streams appended to ``stdout``/``stderr`` and echoed to the console.
+
+    The pipe reader is a thread rather than ``select()``: ``select.select()`` only
+    works on sockets, not on ``subprocess`` pipes, so it cannot read the output of
+    a live child here. Names describe each stream in the provenance record."""
     started = time.perf_counter()
-    with stdout.open("xb") as out_log, stderr.open("xb") as err_log:
-        process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    closed = threading.Event()
+    if stdout.exists() or stderr.exists():  # logs are per-run, never appended across attempts
+        raise FileExistsError(str(stdout) if stdout.exists() else str(stderr))
+
+    def drain(pipe: Any, log: BinaryIO, console: Any, name: str) -> None:
         try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ, (out_log, sys.stdout))
-                selector.register(process.stderr, selectors.EVENT_READ, (err_log, sys.stderr))
-                while selector.get_map():
-                    for key, _ in selector.select():
-                        chunk = key.fileobj.read1(65536)
-                        if not chunk:
-                            selector.unregister(key.fileobj)
-                            key.fileobj.close()
-                            continue
-                        log, console = key.data
-                        log.write(chunk)
-                        log.flush()
-                        console.write(chunk.decode("utf-8", errors="replace"))
-                        console.flush()
+            for line in iter(pipe.readline, b""):
+                log.write(line)
+                log.flush()
+                console.write(line.decode("utf-8", errors="replace"))
+                console.flush()
+        finally:
+            pipe.close()
+            closed.set()
+
+    with stdout.open("xb") as out_log, stderr.open("xb") as err_log:
+        process = subprocess.Popen(
+            command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"}, text=False)
+        try:
+            streams = [threading.Thread(target=drain, args=(process.stdout, out_log, sys.stdout, stdout_name), daemon=True),
+                       threading.Thread(target=drain, args=(process.stderr, err_log, sys.stderr, stderr_name), daemon=True)]
+            for thread in streams:
+                thread.start()
+            for thread in streams:
+                thread.join()
             returncode = process.wait()
         finally:
             if process.poll() is None:
@@ -722,6 +748,7 @@ def run_logged(command: list[str], root: Path, stdout: Path, stderr: Path) -> tu
             for pipe in (process.stdout, process.stderr):
                 if not pipe.closed:
                     pipe.close()
+    closed.wait(timeout=10)
     return returncode, time.perf_counter() - started
 
 
@@ -755,7 +782,8 @@ def execute_run(root: Path, plan: dict, registered: dict, inputs: dict, code: di
                  "processCheck": process_check, "completed": False, "reportPath": f"{stem}-run.json"}
     write_new(root / f"{stem}-start.json", execution)
     try:
-        returncode, seconds = run_logged(command, root, root / f"{stem}-stdout.log", root / f"{stem}-stderr.log")
+        returncode, seconds = run_logged(command, root, root / f"{stem}-stdout.log", f"{stem}-stdout.log",
+                                         root / f"{stem}-stderr.log", f"{stem}-stderr.log")
         execution.update(returncode=returncode, subprocessWallSeconds=seconds,
                          subprocessTimingScope="Popen through wait and log drain; excludes runner verification")
         require(returncode == 0, f"trainer failed with exit code {returncode}; no automatic restart")
