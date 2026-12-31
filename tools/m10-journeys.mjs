@@ -135,9 +135,11 @@ export async function runJourneys(output, testBuild = false, only = null) {
   const save = () => { if (descriptor === undefined) return; const bytes = Buffer.from(`${JSON.stringify(report)}\n`); writeSync(descriptor, bytes, 0, bytes.length, 0); ftruncateSync(descriptor, bytes.length); };
   const emit = (name, data) => { report.events.push({ name, at: new Date().toISOString(), data }); save(); };
   const cleanup = async () => { try { await native?.close(); } finally { await fixtures?.close(); } };
+  let interruption = null, stopped;
   const abort = async signal => {
-    report.fatal = `Interrupted: ${signal}`; report.verdict = 'UNVERIFIED'; report.completion = 'INTERRUPTED';
-    for (const item of report.journeys.filter(item => item.verdict === 'RUNNING')) { item.verdict = 'UNVERIFIED'; item.error = report.fatal; }
+    interruption = report.fatal = `Interrupted: ${signal}`; report.verdict = 'UNVERIFIED'; report.completion = 'INTERRUPTED';
+    stopped = report.journeys.find(item => item.verdict === 'RUNNING');
+    if (stopped) { stopped.verdict = 'UNVERIFIED'; stopped.error = interruption; }
     save(); const timer = setTimeout(() => process.exit(2), 10000);
     try { await cleanup(); } finally { clearTimeout(timer); process.exit(2); }
   };
@@ -244,10 +246,12 @@ export async function runJourneys(output, testBuild = false, only = null) {
         item.pageErrors = errors;
         try { item.pageErrors = assertPageErrors(errors, fixture, observedCodes); }
         catch (error) { item.verdict = 'FAIL'; item.error = [item.error, String(error)].filter(Boolean).join('\n'); }
+        // Closing the browser is what broke this journey, so its errors say nothing about the extension.
+        if (item === stopped) { item.verdict = 'UNVERIFIED'; item.error = interruption; }
         item.finished = new Date().toISOString(); save();
       }
       console.log(`${item.verdict} ${name}`);
-      if (report.aborted) throw new Unverified(report.aborted);
+      if (report.aborted || interruption) throw new Unverified(report.aborted ?? interruption);
     };
     const accessDenied = async page => {
       const id = await native.tabId(page);

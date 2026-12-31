@@ -9,6 +9,10 @@ process.env.PLAYWRIGHT_BROWSERS_PATH = resolve('.cache/m9/browsers');
 const cases = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const prefix = process.argv[3];
 if (!prefix || !Array.isArray(cases)) throw new Error('Usage: node tools/m9-runtime.mjs cases.json output-prefix');
+const outputs = cases.map(config => `${prefix}-${config.name}.json.gz`);
+for (const [index, out] of outputs.entries()) {
+  if (existsSync(out) || outputs.indexOf(out) !== index) throw new Error(`Refusing to overwrite ${out}`);
+}
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const head = git('rev-parse', 'HEAD');
 git('diff', '--exit-code');
@@ -34,9 +38,8 @@ const quantile = (values, fraction) => {
   return sorted[Math.min(sorted.length - 1, Math.floor(fraction * (sorted.length - 1)))];
 };
 try {
-  for (const config of cases) {
-    const out = `${prefix}-${config.name}.json.gz`;
-    if (existsSync(out)) throw new Error(`Refusing to overwrite ${out}`);
+  for (const [index, config] of cases.entries()) {
+    const out = outputs[index];
     const mediaSha256 = digest(`public${config.clip}`);
     const page = await browser.newPage({ viewport: { width: 1200, height: 820 } });
     const errors = [];

@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { arch, hostname, platform, release } from 'node:os';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { launchGuard } from './launch-guard.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const TIMES = [1, 2, 3];
@@ -295,7 +296,7 @@ export async function run(options) {
       buildGatePerGitCommandMs: 10000 },
     machine: { hostname: hostname(), platform: platform(), release: release(), arch: arch(), displayRefreshRate: 'not measured' },
     events: [], errors: [], sides: {}, comparisons: [] };
-  let native, fixtures, server, build, saved = false, finishing = false;
+  let native, fixtures, server, build, finishing, saved = false;
   const save = () => {
     if (saved) return;
     report.finishedAt = new Date().toISOString();
@@ -308,16 +309,18 @@ export async function run(options) {
   const fail = error => { report.verdict = 'FAIL'; report.errors.push(String(error)); };
   let watchdog, forcedExit;
   let verifyBuild, bounded;
-  const finish = async () => {
-    if (finishing) return; finishing = true; clearTimeout(watchdog);
+  const launches = launchGuard(() => finishing !== undefined);
+  const finish = () => finishing ??= (async () => {
+    clearTimeout(watchdog);
     forcedExit = setTimeout(() => { fail('Hard teardown deadline; cleanup incomplete'); save(); process.exit(1); }, 45000);
+    try { await bounded?.(launches.settled(), 25000, 'Close pending launch'); } catch (error) { fail(error); }
     for (const resource of [native, fixtures, server]) if (resource) {
       try { await bounded(resource.close(), resource === native ? 8000 : 3000, 'Close owned resource'); } catch (error) { fail(error); }
     }
     try { report.buildAfter = verifyBuild?.(options.testBuild); assert(build, 'No verified opening build'); assert.deepEqual(report.buildAfter, build, 'Build/HEAD changed'); }
     catch (error) { fail(error); }
     save(); clearTimeout(forcedExit);
-  };
+  })();
   const interrupt = () => { fail('Interrupted'); void finish().finally(() => process.exit(1)); };
   process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
   watchdog = setTimeout(() => { fail('Whole-run deadline'); void finish().finally(() => process.exit(1)); }, 180000);
@@ -333,14 +336,7 @@ export async function run(options) {
     assert.equal(hash(readFileSync(resolve(ROOT, 'public/media/m9/720p60.mp4'))), SOURCE_SHA256);
     const modelJsonSha256 = hash(JSON.stringify(JSON.parse(modelBytes.toString())));
     report.expected.modelJsonSha256 = modelJsonSha256;
-    const acquire = async (create, label) => {
-      let abandoned = false;
-      const pending = Promise.resolve().then(create).then(async resource => {
-        if (abandoned || finishing) { await resource.close(); throw new Error(`Late ${label} closed`); }
-        return resource;
-      });
-      try { return await bounded(pending, 60000, label); } catch (error) { abandoned = true; throw error; }
-    };
+    const acquire = (create, label) => launches.launch(create, label, pending => bounded(pending, 60000, label));
     server = await acquire(harnessServer, 'Root harness startup');
     report.harness = { origin: server.origin, owned: server.owned, pins: server.pins };
     fixtures = await acquire(() => startFixtures({ mse: false }), 'Fixture startup');

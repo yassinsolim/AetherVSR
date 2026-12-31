@@ -167,7 +167,7 @@ if __name__ == "__main__":
         path = Path(sys.argv[1]).resolve()
         if not path.is_relative_to(ROOT / ".cache/m1010r"):
             raise ValueError("Calibration envelope outside ignored R cache")
-        analysis = analyze_envelope(json.loads(path.read_text()))
+        analysis = analyze_envelope(json.loads(path.read_text(encoding="utf-8")))
         print(json.dumps(analysis, allow_nan=False, separators=(",", ":")))
     except Exception as error:
         print(json.dumps({"outcome": "UNRESOLVED", "summary": "Analysis input or instrument failure",

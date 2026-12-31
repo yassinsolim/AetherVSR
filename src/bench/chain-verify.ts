@@ -1,3 +1,4 @@
+import { compareToReference } from './compare.js';
 import { buildBlockedConvShader } from '../core/neural/conv.wgsl.js';
 import { buildRepackShader } from './repack.wgsl.js';
 import { floatToHalf } from './conv-bench.js';
@@ -25,6 +26,8 @@ export interface ChainVerifyResult extends ChainVerifyCase {
   readonly maxAbsError: number;
   readonly meanAbsError: number;
   readonly referenceRange: readonly [number, number];
+  /** NaN or infinite elements; any fails the case, and `maxAbsError` cannot show them. */
+  readonly nonFinite: number;
   readonly passed: boolean;
   readonly elements: number;
 }
@@ -201,18 +204,7 @@ export async function verifyChain(
   const actual = unpack(grouped, pixels, c.channels);
   const expected = referenceChain(c, inputData, layerWeights, layerBiases);
 
-  let maxAbs = 0;
-  let sumAbs = 0;
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (let i = 0; i < activationElements; i++) {
-    const e = expected[i] as number;
-    const diff = Math.abs((actual[i] as number) - e);
-    if (diff > maxAbs) maxAbs = diff;
-    sumAbs += diff;
-    if (e < lo) lo = e;
-    if (e > hi) hi = e;
-  }
+  const comparison = compareToReference(actual, expected);
 
   for (const b of [ping, pong, dims, readback, ...weightBuffers, ...biasBuffers]) b.destroy();
   scratch?.destroy();
@@ -220,10 +212,9 @@ export async function verifyChain(
   return {
     ...c,
     diagnostics,
-    maxAbsError: maxAbs,
-    meanAbsError: sumAbs / activationElements,
-    referenceRange: [lo, hi],
-    passed: diagnostics.length === 0 && maxAbs <= tolerance,
+    ...comparison,
+    passed:
+      diagnostics.length === 0 && comparison.nonFinite === 0 && comparison.maxAbsError <= tolerance,
     elements: activationElements,
   };
 }

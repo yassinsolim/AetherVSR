@@ -605,7 +605,7 @@ window.m1010rCalibration = api;
 play.addEventListener('click', () => {
   const params = new URLSearchParams(location.search);
   const fps = Number(params.get('fps') ?? '30') as 30 | 60;
-  void run({ fps, mediaUrl: params.get('media') ?? 'media/replay-30.mp4' }).catch((error: unknown) => recordError('play', error));
+  void run({ fps, mediaUrl: params.get('media') ?? `media/replay-${fps}.mp4` }).catch((error: unknown) => recordError('play', error));
 }, { signal: controls.signal });
 pause.addEventListener('click', () => {
   recordEvent('control-pause');

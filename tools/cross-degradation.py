@@ -61,6 +61,7 @@ def main() -> int:
 
     columns = [c.strip() for c in args.columns.split(",") if c.strip()]
     matrix: dict[str, dict[str, dict]] = {}
+    images = 0
 
     for row_name, models in rows.items():
         matrix[row_name] = {}
@@ -68,6 +69,7 @@ def main() -> int:
             deltas, neural, catmull = [], [], []
             for model in models:
                 r = score(model, args.set, column, args.limit, args.seed)
+                images = r["images"]  # the set can hold fewer than --limit
                 deltas.append(r["neuralOverCatmullRom"]["psnrDb"])
                 neural.append(r["summary"]["neural"]["psnr"]["mean"])
                 catmull.append(r["summary"]["catmull_rom"]["psnr"]["mean"])
@@ -89,7 +91,7 @@ def main() -> int:
     report = {
         "schema": "aethervsr.cross-degradation/1",
         "evaluationSet": args.set,
-        "images": args.limit,
+        "images": images,
         "degradationSeed": args.seed,
         "cell": "neural mean PSNR minus Catmull-Rom mean PSNR on identical inputs, mean +/- std over seeds",
         "rows": {k: [os.path.basename(m) for m in v] for k, v in rows.items()},

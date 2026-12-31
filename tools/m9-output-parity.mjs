@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { createServer } from 'vite';
 import { openNativeChrome } from './m9-browser.mjs';
+import { bounded } from './m10-browser.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const origin = 'http://localhost:5173';
@@ -373,14 +374,14 @@ async function main() {
   } finally {
     clearTimeout(watchdog);
     try {
-      if (page && !page.isClosed()) await page.evaluate(() => {
+      if (page && !page.isClosed()) await bounded(page.evaluate(() => {
         const state = window.m9Parity;
         if (!state) return;
         state.video?.pause();
         state.stages.forEach(stage => stage.destroy());
         state.resources.forEach(resource => resource.destroy());
         state.device.destroy();
-      });
+      }), 10000, 'GPU cleanup');
     } catch (error) { report.errors.push(`GPU cleanup: ${error.message}`); }
     try { await native?.close(); report.nativeChromeClosed = !!native; }
     catch (error) { report.errors.push(`Chrome cleanup: ${error.message}`); }

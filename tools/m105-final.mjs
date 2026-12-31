@@ -73,4 +73,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   assert(process.argv.length === 4, 'Usage: node tools/m105-final.mjs CASES.json .cache/m105/PREFIX');
   const report = await runFinal(resolve(process.argv[2]), resolve(process.argv[3]));
   console.log(JSON.stringify(report.results.map(row => ({ id: row.case.id, capture: row.completion, acceptance: row.diagnostics }))));
+  if (!report.results.length || report.results.some(row => row.diagnostics?.verdict !== 'PASS')) process.exitCode = 1;
 }
