@@ -69,7 +69,7 @@ recommended, not implemented. See [docs/M10.9-REPORT.md](docs/M10.9-REPORT.md).
 
 **What Milestone 3 settled about the neural stage, and Milestone 4 built.** Its
 kernels are hand-written WGSL rather than a third-party runtime, and they took
-the shape `src/bench/conv-blocked.wgsl.ts` established - see
+the shape the Milestone 3 blocked kernel established - see
 `src/core/neural/conv.wgsl.ts`: workgroup-tiled with a halo, input channels
 packed into `vec4`, several output channels accumulated per invocation, and
 weights pre-arranged tap-major at load time. That shape is not a preference; it

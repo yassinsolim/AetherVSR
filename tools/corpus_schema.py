@@ -35,7 +35,8 @@ CATEGORIES = ("faces", "nature", "urban", "motion", "texture", "lowlight", "dayl
 # so NoDerivatives is disqualifying. NonCommercial is disqualifying because the
 # project is Apache-2.0 and cannot inherit a use restriction.
 LICENCE_ALLOW = ("cc0", "cc by", "cc-by", "public domain", "pd-", "cc zero", "cc-zero")
-LICENCE_DENY = ("nc", "noncommercial", "non-commercial", "nd", "noderiv", "no derivative")
+LICENCE_DENY_TOKENS = ("nc", "nd")
+LICENCE_DENY_PHRASES = ("noncommercial", "noderiv", "nonderiv")
 
 REQUIRED_CLIP_FIELDS = (
     "id", "title", "category", "creator", "shootId",
@@ -79,11 +80,14 @@ def licence_ok(licence: str | None) -> bool:
     if not low:
         return False
     # Token-aware so that "nd" inside a word cannot trip the deny list, while
-    # "CC BY-NC-ND" still does.
-    tokens = re.split(r"[^a-z0-9]+", low)
-    for bad in LICENCE_DENY:
-        if bad in tokens or bad in low.replace(" ", "-").split("-"):
-            return False
+    # "CC BY-NC-ND" still does. The spelled-out forms are compared without
+    # punctuation, because "Non-Commercial", "NonCommercial", "NoDerivs" and
+    # "no derivatives" are all in use.
+    if any(token in LICENCE_DENY_TOKENS for token in re.split(r"[^a-z0-9]+", low)):
+        return False
+    squashed = re.sub(r"[^a-z0-9]", "", low)
+    if any(phrase in squashed for phrase in LICENCE_DENY_PHRASES):
+        return False
     return any(low.startswith(good) or good in low for good in LICENCE_ALLOW)
 
 

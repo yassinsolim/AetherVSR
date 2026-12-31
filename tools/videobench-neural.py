@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import sys
@@ -36,12 +37,12 @@ def load_png(path: str) -> torch.Tensor:
 
 
 def distribution(values: list[float]) -> dict:
-    ordered = sorted(v for v in values if v != float("inf"))
+    ordered = sorted(values)
     if not ordered:
         return {}
     return {
         "mean": statistics.fmean(ordered),
-        "p5": ordered[max(0, int(0.05 * len(ordered)) - 1)],
+        "p5": ordered[min(len(ordered) - 1, round(0.05 * (len(ordered) - 1)))],
         "median": statistics.median(ordered),
         "p95": ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))],
         "min": ordered[0],
@@ -100,6 +101,7 @@ def main() -> int:
                 continue
             neural_psnr, neural_ssim, cat_psnr, cat_ssim = [], [], [], []
             worst: list[tuple[float, int]] = []
+            excluded = 0
 
             for frame in frames:
                 idx = frame["index"]
@@ -122,14 +124,22 @@ def main() -> int:
                         f"geometry mismatch {category}/{tier} frame {idx}: "
                         f"neural {tuple(out.shape)} against reference {tuple(ref.shape)}"
                     )
-                p = psnr(out, ref)
+                p, cat_p = psnr(out, ref), psnr(cat, ref)
+                # An exact match (a black frame) has infinite PSNR, which no mean
+                # can hold. Leave the frame out for both methods, so they stay
+                # paired, and report how many were left out.
+                if math.isinf(p) or math.isinf(cat_p):
+                    excluded += 1
+                    continue
                 neural_psnr.append(p)
                 neural_ssim.append(ssim(out, ref))
-                cat_psnr.append(psnr(cat, ref))
+                cat_psnr.append(cat_p)
                 cat_ssim.append(ssim(cat, ref))
-                worst.append((p - cat_psnr[-1], idx))
+                worst.append((p - cat_p, idx))
 
             if not neural_psnr:
+                print(f"  {category:<10} {tier:<13} no scorable frame "
+                      f"({excluded} with infinite PSNR)", file=sys.stderr)
                 continue
             worst.sort()
             results[category][tier] = {
@@ -139,6 +149,7 @@ def main() -> int:
                 "deltaSsimMean": statistics.fmean(n - c for n, c in zip(neural_ssim, cat_ssim)),
                 "framesNeuralWins": sum(1 for n, c in zip(neural_psnr, cat_psnr) if n > c),
                 "frames": len(neural_psnr),
+                "framesExcludedInfinitePsnr": excluded,
                 "worstFramesForNeural": [{"frame": i, "deltaDb": d} for d, i in worst[:3]],
             }
             r = results[category][tier]
@@ -148,6 +159,9 @@ def main() -> int:
                 f"delta {r['deltaPsnrDbMean']:+6.3f}  wins {r['framesNeuralWins']}/{r['frames']}",
                 file=sys.stderr,
             )
+
+    if not any(results.values()):
+        raise SystemExit(f"no frame scored under {args.root} for categories {categories}, tiers {tiers}")
 
     report = {
         "schema": "aethervsr.videobench-neural/1",
