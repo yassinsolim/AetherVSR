@@ -267,7 +267,8 @@ GPUExternalTexture
   → ingest pass            external texture → rgba8unorm texture, once per frame
   → stem 5x5 3→16          texture-native, reads the image directly
   → body 2 × 3x3 16→16     packed vec4 activations, ping-pong buffers
-  → resize-conv head       nearest 2x upsample then 3x3 16→3, writes a storage texture
+  → resize-conv head       nearest 2x upsample then 3x3 16→3, folded: 4 taps per output pixel
+  → temporal (optional)    motion search, trust test, blend with the reprojected last output
   → blit                   storage texture → swap-chain view
 ```
 
@@ -276,6 +277,21 @@ between passes in a command buffer means the ping-pong chain needs no explicit
 barrier. The head is a resize convolution rather than a pixel shuffle for the
 reasons in ADR-0022; the pixel-shuffle operator survives only under `src/bench/`
 and nothing in `src/core/` imports it.
+
+The head never materialises the upsampled image. Nearest 2x repeats each source
+pixel in a 2x2 block, so the nine taps of the 3x3 kernel fall on only four
+distinct source pixels; their weights are summed once, when the model loads.
+`test/upsample-head.test.ts` checks the folded form against the literal one.
+
+**Temporal accumulation.** `TemporalStabiliser` (`src/core/neural/temporal.ts`,
+ADR-0063) is off unless `NeuralUpscaler` is built with `temporal: true`. It is
+one compute pass of six dispatches: source luma, a quarter-size luma, a coarse
+block search, refinement to sub-pixel vectors, a per-pixel vector choice with
+its trust value, and the blend at output resolution. Whatever the next frame
+reads back - both lumas, the vectors and the history - is a texture pair whose
+roles swap by frame parity, with both sets of bind groups built up front.
+Clearing `NeuralUpscaler.stabilise` skips the pass from the next frame on,
+without reconfiguring.
 
 **Resources.** Everything is allocated in `configure()`: two activation buffers
 sized to the largest layer, the ingest texture, the output storage texture,
