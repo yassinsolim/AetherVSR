@@ -184,7 +184,7 @@ export async function runComparison(casesPath, prefix, trace = false) {
         longTasks: raw.scheduling?.tasks ?? null, mediaEvents: raw.scheduling?.events ?? null, owned: raw.owned,
         workerEvents: raw.workerEvents, schedulingOverflow: raw.scheduling?.overflow ?? null }),
     });
-  } finally { await m9?.close(); await m10?.close(); }
+  } finally { try { await m9?.close(); } finally { await m10?.close(); } }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

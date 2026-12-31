@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { resolve, dirname, relative } from 'node:path';
+import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT, startFixtures, sha256 } from './m10-fixtures.mjs';
 import { attach, bounded, openExtension, until, verifyBuild } from './m10-browser.mjs';
+import { insideDirectory } from './m10-performance.mjs';
 import { pageSnapshot } from './m10-journeys.mjs';
 
 export function validateOldShutdown(cleanup, privilege) {
@@ -22,7 +23,7 @@ export function validateOldShutdown(cleanup, privilege) {
 export async function runReload(output, mechanism, earlyResume) {
   output = resolve(output);
   assert(['runtime', 'ui'].includes(mechanism), 'Use runtime or ui reload');
-  assert(relative(resolve(ROOT, '.cache/m105'), output) && !relative(resolve(ROOT, '.cache/m105'), output).startsWith('..'), 'Local evidence directory required');
+  assert(insideDirectory(resolve(ROOT, '.cache/m105'), output), 'Local evidence directory required');
   assert(!existsSync(output), 'Never overwrite reload evidence'); mkdirSync(dirname(output), { recursive: true });
   const report = { schemaVersion: 1, mechanism, earlyResume, verdict: 'UNVERIFIED', events: [],
     scope: 'Actual installed whole-package reload. Runtime request is unshipped diagnostic code; UI uses original Chrome reload control. Same-document and refresh-assisted behavior are distinct. Resource counters are references, not measured GPU residency.',
@@ -154,8 +155,9 @@ export async function runReload(output, mechanism, earlyResume) {
     stopped = true;
     await bounded(Promise.allSettled([...pending.values()]), 4000, 'Resume task cleanup').catch(error => emit('resume-cleanup', String(error)));
     await session?.detach().catch(() => {}); await browserCDP?.detach().catch(() => {});
-    await native?.close().catch(error => { report.cleanupError = String(error); report.verdict = 'UNVERIFIED'; });
-    await fixtures?.close(); report.finished = new Date().toISOString(); writeFileSync(output, JSON.stringify(report, null, 2), { flag: 'wx' });
+    const cleanupFailed = error => { report.cleanupError ??= String(error); report.verdict = 'UNVERIFIED'; };
+    await native?.close().catch(cleanupFailed); await fixtures?.close().catch(cleanupFailed);
+    report.finished = new Date().toISOString(); writeFileSync(output, JSON.stringify(report, null, 2), { flag: 'wx' });
   }
   return report;
 }

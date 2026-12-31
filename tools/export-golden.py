@@ -34,7 +34,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=7)
     args = ap.parse_args()
 
-    with open(args.model) as fh:
+    with open(args.model, encoding="utf-8") as fh:
         doc = json.load(fh)
 
     model = AetherSR(channels=doc["features"], depth=doc["depth"])
@@ -78,7 +78,8 @@ def main() -> int:
         skip = F.interpolate(lr, scale_factor=2, mode="nearest")
         recomputed = (model.head(up) + skip).clamp(0.0, 1.0)
         drift = (recomputed - out).abs().max().item()
-        if drift > 1e-6:
+        # Negated so that a NaN drift, which compares false to everything, fails.
+        if not drift <= 1e-6:
             raise SystemExit(f"exporter disagrees with model.forward by {drift:.3e}")
 
     payload = {
@@ -98,9 +99,12 @@ def main() -> int:
         "stages": {name: t.reshape(-1).tolist() for name, t in stages.items()},
         "output": out[0].permute(1, 2, 0).reshape(-1).tolist(),
     }
+    # Serialised before the file is opened: a non-finite activation is not valid
+    # JSON, and must not truncate the vectors already there.
+    text = json.dumps(payload, separators=(",", ":"), allow_nan=False)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    with open(args.out, "w") as fh:
-        json.dump(payload, fh, separators=(",", ":"))
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(text)
     print(f"wrote {args.out} ({os.path.getsize(args.out) / 1024:.1f} kB)")
     print(f"  input {tuple(lr.shape)}  stages {list(stages)}  output {tuple(out.shape)}")
     print(f"  output range [{out.min():.4f}, {out.max():.4f}]")

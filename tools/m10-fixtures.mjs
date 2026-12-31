@@ -17,7 +17,8 @@ export async function startFixtures({ mse = true } = {}) {
   const media = existsSync(preferred) ? preferred : join(ROOT, 'public/media/aethervsr-testclip-720p30-h264.mp4');
   const mediaHash = sha256(readFileSync(media));
   const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', media], { encoding: 'utf8', timeout: 15000 }));
-  const evidence = { path: relative(ROOT, media), sha256: mediaHash, selection: media === preferred ? 'existing M9 CFR fixture' : 'bundled fallback; not the M9 CFR fixture', probe };
+  // The path is an identity compared with a literal in m10-performance.mjs, so it uses `/` on every platform.
+  const evidence = { path: relative(ROOT, media).replaceAll('\\', '/'), sha256: mediaHash, selection: media === preferred ? 'existing M9 CFR fixture' : 'bundled fallback; not the M9 CFR fixture', probe };
   let fragment;
   let mime;
   if (mse) {
@@ -37,7 +38,7 @@ export async function startFixtures({ mse = true } = {}) {
     const config = bytes.indexOf(Buffer.from('avcC'));
     if (config < 0) throw new Error('MSE fixture requires H.264 avcC metadata');
     mime = `video/mp4; codecs="avc1.${bytes.subarray(config + 5, config + 8).toString('hex')}"`;
-    evidence.mse = { path: relative(ROOT, fragment), sha256: sha256(bytes), mime, recipe, scope: 'Clear same-origin fMP4 SourceBuffer append, not streaming adaptation or encrypted MSE' };
+    evidence.mse = { path: relative(ROOT, fragment).replaceAll('\\', '/'), sha256: sha256(bytes), mime, recipe, scope: 'Clear same-origin fMP4 SourceBuffer append, not streaming adaptation or encrypted MSE' };
   }
   const html = readFileSync(new URL('./m10-fixtures/index.html', import.meta.url), 'utf8');
   const requests = [];

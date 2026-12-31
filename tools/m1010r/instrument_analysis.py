@@ -560,7 +560,7 @@ def main():
         path = Path(sys.argv[1]).resolve()
         if not path.is_relative_to(legacy.ROOT / ".cache/m1010r"):
             raise ValueError("Envelope outside R cache")
-        analysis = analyze_envelope(json.loads(path.read_text()))
+        analysis = analyze_envelope(json.loads(path.read_text(encoding="utf-8")))
     except Exception as error:
         analysis = {"outcome": "UNRESOLVED", "summary": {"reason": f"Analysis input failure: {error}"},
             "instrument": "M10.10RI", "uncertaintyBoundMs": None, "physicalLatencyBoundMs": None}

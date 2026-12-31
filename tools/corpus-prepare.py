@@ -43,6 +43,7 @@ FFMPEG = os.environ.get("AETHER_FFMPEG", "/opt/homebrew/bin/ffmpeg")
 API = "https://commons.wikimedia.org/w/api.php"
 UA = "AetherVSR/0.1 (https://github.com/yassinsolim/AetherVSR) corpus-prep"
 PREFIX_BYTES = 2 << 20  # 2 MiB is plenty to catch a re-encode or a swap
+MIN_DURATION = 2.5  # sequences start at 0.5 s or later and 2 s or more before the end
 
 HR_W, HR_H = 2560, 1440
 LR_W, LR_H = 1280, 720
@@ -218,6 +219,11 @@ def main() -> int:
             failures.append({"clip": cid, "url": url, "reason": reason})
             print(f"  [{n}/{len(clips)}] {cid}: {reason}", file=sys.stderr)
             continue
+        if dur < MIN_DURATION:
+            reason = f"duration {dur}s is below the {MIN_DURATION}s needed to place a sequence"
+            failures.append({"clip": cid, "url": url, "reason": reason})
+            print(f"  [{n}/{len(clips)}] {cid}: {reason}", file=sys.stderr)
+            continue
         usable = max(1.0, dur - (args.frames / args.fps) - 1.0)
         starts = sorted(float(x) for x in gen.uniform(0.5, min(0.5 + usable, dur - 2), args.sequences))
 
@@ -253,9 +259,12 @@ def main() -> int:
     import shutil
     shutil.rmtree(os.path.join(args.out, "_work"), ignore_errors=True)
 
+    tensors = os.path.join(args.out, "all.pt")
     if patches["hr"] and not failures:
-        torch.save({"lr": torch.stack(patches["lr"]), "hr": torch.stack(patches["hr"])},
-                   os.path.join(args.out, "all.pt"))
+        torch.save({"lr": torch.stack(patches["lr"]), "hr": torch.stack(patches["hr"])}, tensors)
+    elif os.path.exists(tensors):
+        # Left by an earlier run: it does not match the pairs.json written below.
+        os.remove(tensors)
     meta = {
         "schema": "aethervsr.video-pairs/2",
         "sourceManifest": args.manifest,

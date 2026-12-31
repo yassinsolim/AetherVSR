@@ -62,7 +62,8 @@ function mutation(target: TreeNode, addedNodes?: TreeNode[], removedNodes: TreeN
 class TreeNode extends EventTarget {
   parent: TreeNode | null = null;
   children: TreeNode[] = [];
-  paused = false; ended = false; mediaKeys = null; controls = false; src = 'first.mp4'; fullscreenElement = null;
+  paused = false; ended = false; mediaKeys: object | null = null; controls = false; src = 'first.mp4'; fullscreenElement = null;
+  currentSrc = 'first.mp4';
   override removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: EventListenerOptions | boolean): void {
     super.removeEventListener(type, listener, typeof options === 'boolean' ? { capture: options } : options);
   }
@@ -202,6 +203,41 @@ describe('isolated top-document content manager', () => {
     expect(access().status().code).toBe('device-lost'); expect(attachments).toHaveLength(1);
     expect(attachments[0]!.disposed).toBe(true); expect(vi.getTimerCount()).toBe(1);
     command({ type: 'm10.stop' }); command(); await flush(); expect(attachments).toHaveLength(2);
+  });
+  it('enhances the next video after one failed model load', async () => {
+    candidate(); const second = candidate();
+    sendMessage.mockRejectedValueOnce(new Error('worker restarted')); await load(); command(); await flush();
+    expect(access().status()).toMatchObject({ code: 'error', message: expect.stringContaining('worker restarted') as string });
+    await advance(); expect(attachments.map(attachment => attachment.video)).toEqual([second.video]);
+    expect(access().status().code).toBe('active'); expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
+  it('names the missing secure page instead of a model failure', async () => {
+    candidate(); vi.stubGlobal('crypto', {}); await load(); command(); await flush(); await advance(3000);
+    expect(access().status()).toMatchObject({ code: 'webgpu-unavailable', message: expect.stringContaining('HTTPS') as string });
+    expect(sendMessage).not.toHaveBeenCalled(); expect(attachments).toHaveLength(0);
+  });
+  it('retries a media failure only when the reused element loads another source', async () => {
+    const video = candidate(); await load(); command(); await flush();
+    attachments[0]!.options.onFailure('cors-blocked', 'cross-origin');
+    const loaded = async () => {
+      const event = new Event('loadeddata'); Object.defineProperty(event, 'target', { value: video });
+      document.dispatchEvent(event); await advance();
+    };
+    await loaded(); expect(attachments).toHaveLength(1); expect(access().status().code).toBe('cors-blocked');
+    video.currentSrc = 'second.mp4'; await loaded();
+    expect(attachments).toHaveLength(2); expect(access().status().code).toBe('active');
+    attachments[1]!.options.onFailure('device-lost', 'lost'); video.currentSrc = 'third.mp4'; await loaded();
+    expect(attachments).toHaveLength(2); expect(access().status().code).toBe('device-lost');
+  });
+  it('replaces an outdated fault and keeps a failed owner ahead of a protected video', async () => {
+    const video = candidate(); const rect = CANDIDATES.get(video)!;
+    CANDIDATES.set(video, { ok: false, code: 'video-not-ready', reason: 'Not ready.' });
+    await load(); command(); expect(access().status().message).toBe('Not ready.');
+    CANDIDATES.set(video, { ok: false, code: 'unsupported-geometry', reason: 'Rotated.' }); mutation(video); await advance();
+    expect(access().status()).toMatchObject({ code: 'unsupported-geometry', message: 'Rotated.' });
+    CANDIDATES.set(video, rect); mutation(video); await advance(); expect(access().status().code).toBe('active');
+    candidate().mediaKeys = {}; attachments[0]!.options.onFailure('device-lost', 'lost'); await advance();
+    expect(access().status()).toMatchObject({ code: 'device-lost', message: 'lost' });
   });
   it('coalesces page mutations and ignores its own canvas insertion and refresh echoes', async () => {
     candidate(); await load(); command(); await flush(); expect(vi.getTimerCount()).toBe(1);

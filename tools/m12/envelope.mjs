@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const M11 = resolve(ROOT, '.cache/m11');
@@ -81,7 +81,7 @@ export function buildEnvelope() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   assert(process.argv.length === 3, 'Expected output path under results/');
-  const output = resolve(ROOT, process.argv[2]); assert(output.startsWith(resolve(ROOT, 'results') + '/'));
+  const output = resolve(ROOT, process.argv[2]); assert(output.startsWith(resolve(ROOT, 'results') + sep));
   const envelope = buildEnvelope(); writeFileSync(output, JSON.stringify(envelope, null, 2) + '\n', { flag: 'wx' });
   console.log(JSON.stringify({ output: process.argv[2], overallVerdict: envelope.overallVerdict, vendors: envelope.vendors.map(vendor => [vendor.vendor, vendor.machineVerdict]) }));
 }

@@ -178,6 +178,9 @@ export class BudgetGuard {
           `neural stage over budget (median ${median.toFixed(2)} ms > ${this.options.failMs} ms)`,
         );
       }
+      if (this.probing && ++this.probeMisses >= this.options.probePatience) {
+        return this.abandonProbe(median, nowMs);
+      }
       return this.decide(false, `over budget, ${this.options.dwell - this.qualifying} more to fall back`);
     }
 
@@ -201,16 +204,7 @@ export class BudgetGuard {
       // enough to recover. A probe must still end, or the network runs
       // unconfirmed forever - so patience runs out and it goes back.
       this.recovering = 0;
-      this.probeMisses++;
-      if (this.probeMisses >= this.options.probePatience) {
-        this.enterFallback();
-        this.backoffMs = Math.min(this.backoffMs * 2, this.options.maxProbeBackoffMs);
-        this.probeAtMs = nowMs + this.backoffMs;
-        return this.decide(
-          true,
-          `probe did not reach ${this.options.recoverMs} ms (median ${median.toFixed(2)} ms) - staying on the baseline`,
-        );
-      }
+      if (++this.probeMisses >= this.options.probePatience) return this.abandonProbe(median, nowMs);
       return this.decide(false, `probing, median ${median.toFixed(2)} ms not yet under ${this.options.recoverMs} ms`);
     }
 
@@ -250,6 +244,17 @@ export class BudgetGuard {
     this.forced = false;
     this.backoffMs = this.options.probeBackoffMs;
     this.probeAtMs = 0;
+  }
+
+  /** Ends a probe whose patience ran out, with the same backoff as a failed one. */
+  private abandonProbe(median: number, nowMs: number): BudgetDecision {
+    this.enterFallback();
+    this.backoffMs = Math.min(this.backoffMs * 2, this.options.maxProbeBackoffMs);
+    this.probeAtMs = nowMs + this.backoffMs;
+    return this.decide(
+      true,
+      `probe did not reach ${this.options.recoverMs} ms (median ${median.toFixed(2)} ms) - staying on the baseline`,
+    );
   }
 
   private enterFallback(): void {

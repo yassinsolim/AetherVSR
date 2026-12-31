@@ -152,6 +152,14 @@ def main() -> int:
             print(f"  FAILED {clip['id']}: {type(exc).__name__} {exc}", file=sys.stderr)
             continue
         digest = sha256_file(dest)
+        recorded = clip.get("source_sha256")
+        if recorded and digest != recorded:
+            # The same rule as for a reused file. The bytes are removed, so a
+            # rerun fetches again and nothing downstream can read them.
+            os.remove(dest)
+            mismatched.append({"id": clip["id"], "expected": recorded, "found": digest})
+            print(f"  HASH MISMATCH {clip['id']}: fetched {digest[:12]}, manifest {recorded[:12]}", file=sys.stderr)
+            continue
         clip["source_sha256"] = digest
         clip["source_bytes_actual"] = size
         fetched.append(clip["id"])
