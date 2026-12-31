@@ -1,3 +1,4 @@
+import { compareToReference } from './compare.js';
 import { VideoFrameSource } from '../core/acquisition/video-source.js';
 import { FrameImporter } from '../core/acquisition/frame-importer.js';
 import { ExternalTextureIngest, type IngestFormat } from '../core/ingest/external-texture-ingest.js';
@@ -151,10 +152,12 @@ export class BridgeBench {
    */
   async captureAndVerify(): Promise<CaptureResult> {
     if (this.pendingCapture) throw new Error('a capture is already in flight');
+    // Checked before the capture is registered: nothing would ever clear it
+    // again, and every later call would report a capture in flight.
+    if (!this.source.running) throw new Error('captureAndVerify requires the frame loop to be running');
     const done = new Promise<CaptureResult>((resolve, reject) => {
       this.pendingCapture = { resolve, reject };
     });
-    if (!this.source.running) throw new Error('captureAndVerify requires the frame loop to be running');
     return done;
   }
 
@@ -379,22 +382,13 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       }
 
       const expected = referenceStemFromRgb(rgb, size.width, size.height, c.outChannels, this.stemWeights);
-      let maxAbs = 0;
-      let sumAbs = 0;
-      let lo = Infinity;
-      let hi = -Infinity;
-      for (let i = 0; i < outElements; i++) {
-        const e = expected[i] as number;
-        const d = Math.abs((actual[i] as number) - e);
-        if (d > maxAbs) maxAbs = d;
-        sumAbs += d;
-        if (e < lo) lo = e;
-        if (e > hi) hi = e;
+      const { nonFinite, ...comparison } = compareToReference(actual, expected);
+      // `maxAbsError` cannot show a NaN, so refuse here as for uniform texels.
+      if (nonFinite > 0) {
+        throw new Error(`${nonFinite} of ${outElements} captured activations are not finite`);
       }
       pending.resolve({
-        maxAbsError: maxAbs,
-        meanAbsError: sumAbs / outElements,
-        referenceRange: [lo, hi],
+        ...comparison,
         elements: outElements,
         texelRange: [texLo, texHi],
         texelSample: Array.from(texels.subarray(4096, 4104)),
