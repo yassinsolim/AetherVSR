@@ -22,6 +22,9 @@ import sys
 
 import torch
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from corpus_schema import normalise_creator  # noqa: E402
+
 
 def patch_labels(index: list[dict]) -> list[str]:
     """Expand the per-sequence index into one clip id per stored patch.
@@ -70,15 +73,26 @@ def main() -> int:
     keep = [i for i, c in enumerate(labels) if c in wanted]
     if not keep:
         raise SystemExit(f"{args.select} selected no patches")
+    missing = wanted - set(labels)
+    if missing:
+        raise SystemExit(f"{args.select}: {len(missing)} of {len(wanted)} clips have no patches in "
+                         f"{args.pairs}: {', '.join(sorted(missing))}")
+
+    with open(os.path.join(args.val_pairs, "pairs.json"), encoding="utf-8") as fh:
+        val_index = json.load(fh)["index"]
+    vblob = torch.load(os.path.join(args.val_pairs, "all.pt"))
+
+    sel = [r for r in meta["index"] if r["clip"] in wanted]
+    shared = ({normalise_creator(r["creator"]) for r in sel}
+              & {normalise_creator(r["creator"]) for r in val_index})
+    if shared:
+        raise SystemExit(f"{args.select} shares creators with validation: {', '.join(sorted(shared))}")
 
     os.makedirs(args.out, exist_ok=True)
     torch.save({"lr": blob["lr"][keep], "hr": blob["hr"][keep]},
                os.path.join(args.out, "train.pt"))
-
-    vblob = torch.load(os.path.join(args.val_pairs, "all.pt"))
     torch.save({"lr": vblob["lr"], "hr": vblob["hr"]}, os.path.join(args.out, "val.pt"))
 
-    sel = [r for r in meta["index"] if r["clip"] in wanted]
     out_meta = {
         "schema": "aethervsr.video-pairs/2",
         "subset": args.select,
@@ -93,8 +107,7 @@ def main() -> int:
         "sourceManifest": meta["sourceManifest"],
         "splitUnit": "creator; validation is a separate creator-disjoint corpus",
         "trainClips": sorted(wanted),
-        "valClips": sorted({r["clip"] for r in json.load(
-            open(os.path.join(args.val_pairs, "pairs.json"), encoding="utf-8"))["index"]}),
+        "valClips": sorted({r["clip"] for r in val_index}),
         "sequences": len(sel),
         "crfHistogram": {str(c): n for c, n in
                          sorted(collections.Counter(r["crf"] for r in sel).items())},

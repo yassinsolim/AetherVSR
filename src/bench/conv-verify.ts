@@ -1,3 +1,4 @@
+import { compareToReference } from './compare.js';
 import { floatToHalf, type ConvVariant } from './conv-bench.js';
 import { buildConvShader, type Activation } from './conv.wgsl.js';
 import { buildTiledConvShader } from './conv-tiled.wgsl.js';
@@ -48,6 +49,8 @@ export interface ConvVerifyResult extends ConvVerifyCase {
   readonly maxAbsError: number;
   readonly meanAbsError: number;
   readonly referenceRange: readonly [number, number];
+  /** NaN or infinite elements; any fails the case, and `maxAbsError` cannot show them. */
+  readonly nonFinite: number;
   readonly passed: boolean;
   readonly elements: number;
 }
@@ -256,28 +259,16 @@ export async function verifyConv(
 
   const expected = referenceConv(c, inputData, weightData, biasData);
 
-  let maxAbs = 0;
-  let sumAbs = 0;
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (let i = 0; i < outElements; i++) {
-    const e = expected[i] as number;
-    const diff = Math.abs((actual[i] as number) - e);
-    if (diff > maxAbs) maxAbs = diff;
-    sumAbs += diff;
-    if (e < lo) lo = e;
-    if (e > hi) hi = e;
-  }
+  const comparison = compareToReference(actual, expected);
 
   for (const b of [input, weights, biases, output, dims, readback]) b.destroy();
 
   return {
     ...c,
     diagnostics,
-    maxAbsError: maxAbs,
-    meanAbsError: sumAbs / outElements,
-    referenceRange: [lo, hi],
-    passed: diagnostics.length === 0 && maxAbs <= tolerance,
+    ...comparison,
+    passed:
+      diagnostics.length === 0 && comparison.nonFinite === 0 && comparison.maxAbsError <= tolerance,
     elements: outElements,
   };
 }

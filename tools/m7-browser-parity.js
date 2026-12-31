@@ -11,7 +11,7 @@
 // re-run, cannot be regression-tested, and cannot be honestly repeated for a
 // future trained candidate.
 //
-// Run inside the bench page:
+// Run inside the bench page, from the repository root:
 //   browser open  http://127.0.0.1:5173/bench.html
 //   browser run   <this file's contents>
 //
@@ -85,7 +85,7 @@ const report = await tab.evaluate(async () => {
 
 const fs = await import('node:fs/promises');
 await fs.writeFile(
-  '/Users/ysoli/Projects/AetherVSR/results/m7-linked-webgpu.json',
+  'results/m7-linked-webgpu.json',
   JSON.stringify(report, null, 1) + '\n',
 );
 if (!report.passed) throw new Error('WebGPU parity failed; see results/m7-linked-webgpu.json');

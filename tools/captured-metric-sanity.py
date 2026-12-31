@@ -64,27 +64,29 @@ def upscales(lr: torch.Tensor) -> dict[str, torch.Tensor]:
     }
 
 
-def vmaf_score(ref_dir: str, dist_dir: str, frames: int) -> float | None:
+def vmaf_score(ref_dir: str, dist_dir: str, frames: int) -> float:
     """VMAF over PNG sequences, both converted identically to BT.709 limited yuv."""
     with tempfile.TemporaryDirectory() as tmp:
-        log = os.path.join(tmp, "v.json")
-        conv = "scale=in_range=pc:out_range=tv,format=yuv420p,setsar=1"
+        # The trim limits each input. `-frames:v` on the output let libvmaf also
+        # score the last distorted frame against the next reference frame. The
+        # log name is bare because a Windows drive colon ends a filter option.
+        conv = f"trim=end_frame={frames},scale=in_range=pc:out_range=tv,format=yuv420p,setsar=1"
         cmd = [
             FFMPEG, "-hide_banner", "-loglevel", "error",
-            "-framerate", "24", "-i", os.path.join(dist_dir, "frame_%04d.png"),
-            "-framerate", "24", "-i", os.path.join(ref_dir, "frame_%04d.png"),
-            "-frames:v", str(frames),
+            "-framerate", "24", "-i", os.path.join(os.path.abspath(dist_dir), "frame_%04d.png"),
+            "-framerate", "24", "-i", os.path.join(os.path.abspath(ref_dir), "frame_%04d.png"),
             "-filter_complex",
-            f"[0:v]{conv}[d];[1:v]{conv}[r];[d][r]libvmaf=log_path={log}:log_fmt=json",
+            f"[0:v]{conv}[d];[1:v]{conv}[r];[d][r]libvmaf=log_path=v.json:log_fmt=json",
             "-f", "null", "-",
         ]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0 or not os.path.exists(log):
-            return None
-        with open(log, encoding="utf-8") as fh:
-            data = json.load(fh)
-        vals = [f["metrics"]["vmaf"] for f in data.get("frames", [])]
-        return st.fmean(vals) if vals else None
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=tmp)
+        if r.returncode != 0:
+            raise RuntimeError(f"ffmpeg VMAF failed:\n{r.stderr}")
+        with open(os.path.join(tmp, "v.json"), encoding="utf-8") as fh:
+            vals = [f["metrics"]["vmaf"] for f in json.load(fh)["frames"]]
+        if len(vals) != frames:
+            raise RuntimeError(f"VMAF scored {len(vals)} frames; expected exactly {frames}")
+        return st.fmean(vals)
 
 
 def kendall_ok(scores: dict[str, float]) -> bool:
@@ -136,12 +138,9 @@ def main() -> int:
                     for i, n in enumerate(names, 1):
                         lr = load_png(os.path.join(ddir, n))
                         save_png(upscales(lr)[key], os.path.join(d, f"frame_{i:04d}.png"))
-                    score = vmaf_score(mdir, d, len(names))
-                    if score is not None:
-                        vm[key] = score
-            if len(vm) == len(EXPECTED_ORDER):
-                entry["vmaf"] = vm
-                verdicts["vmaf"].append(kendall_ok(vm))
+                    vm[key] = vmaf_score(mdir, d, len(names))
+            entry["vmaf"] = vm
+            verdicts["vmaf"].append(kendall_ok(vm))
 
         per_clip[cid] = entry
         v = f"psnr {'OK' if p_ok else 'INVERTED'}  ssim {'OK' if s_ok else 'INVERTED'}"

@@ -53,7 +53,8 @@ def report(manifest: dict) -> dict:
     by_lic = collections.Counter(c.get("licence") or "?" for c in clips)
 
     creators_per_cat = {
-        cat: len({normalise_creator(c.get("creator")) for c in clips if c.get("category") == cat})
+        cat: len({normalise_creator(c.get("creator")) for c in clips
+                  if (c.get("category") or "unlabelled") == cat})
         for cat in sorted(by_cat)
     }
     duration = sum(float(c.get("duration") or 0) for c in clips)
