@@ -150,7 +150,6 @@ export async function verifyUpsampleHead(
   const module = device.createShaderModule({
     code: buildUpsampleHeadShader({
       inChannels: c.inChannels,
-      scale: 2,
       useF16,
       format: 'rgba8unorm',
       blockX: 2,
@@ -284,7 +283,6 @@ export class HeadBench {
       label: `head:${c.label}`,
       code: buildUpsampleHeadShader({
         inChannels: c.inChannels,
-        scale: 2,
         useF16: c.useF16,
         format: 'rgba8unorm',
         blockX: c.blockX,
