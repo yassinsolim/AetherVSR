@@ -138,7 +138,7 @@ function harness(options: Partial<AttachmentOptions> = {}) {
   let mutation: MutationCallback | null = null;
   vi.stubGlobal('MutationObserver', vi.fn(function (callback: MutationCallback) { mutation = callback; return mutationObserver; }));
   const device = { destroy: vi.fn(), features: new Set(['timestamp-query', 'shader-f16']) };
-  const gpu = { device, capabilities: { timestampQuery: true } } as unknown as GpuContext;
+  const gpu = { device, capabilities: { timestampQuery: true, reportedLimits: {} } } as unknown as GpuContext;
   vi.mocked(acquireGpu).mockResolvedValue(gpu);
   const unwatch = vi.fn();
   vi.mocked(watchDeviceFailures).mockReturnValue(unwatch);
@@ -1052,6 +1052,29 @@ describe('VideoAttachment', () => {
       gpuMs: { p50: null, p95: null, count: 0 } });
     expect(NeuralUpscaler).not.toHaveBeenCalled();
     expect(failure).not.toHaveBeenCalled();
+  });
+
+  it('plays a source too large for neural storage on the baseline and says why', async () => {
+    const model = { features: 16 } as PackedModel;
+    const { attachment, gpu, frame, failure, video, pipeline } = harness({ model });
+    Object.assign(gpu.capabilities, { reportedLimits: { maxStorageBufferBindingSize: 2 ** 27, maxBufferSize: 2 ** 28 } });
+    Object.assign(video, { videoWidth: 3840, videoHeight: 2160 });
+    await attachment.start();
+    pipeline.onConfiguration?.({ generation: 0, source: { width: 3840, height: 2160 }, target: { width: 7680, height: 4320 },
+      configureMs: 1, sourceChanged: true });
+    for (let index = 0; index < 120; index++) { vi.advanceTimersByTime(1000 / 60); frame(); }
+    expect(attachment.snapshot()).toMatchObject({ current: 'baseline', controllerState: 'unavailable' });
+    expect(attachment.snapshot().controllerReason).toMatch(/^3840x2160 needs \d+ MiB per neural buffer; this device allows 128 MiB$/);
+    expect(NeuralUpscaler).not.toHaveBeenCalled();
+    expect(failure).not.toHaveBeenCalled();
+  });
+
+  it('reports an output beyond the texture limit as unsupported media, not as a device failure', async () => {
+    const { attachment, pipeline, failure } = harness();
+    await attachment.start();
+    pipeline.error = Object.assign(new Error('too large'), { name: 'OutputSizeError' });
+    vi.advanceTimersByTime(100);
+    expect(failure).toHaveBeenCalledExactlyOnceWith('unsupported-media', 'too large');
   });
 
   it('passes model, import and feature options unchanged to the shared components', async () => {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { resolve, join, relative } from 'node:path';
+import { resolve, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { ROOT, sha256 } from '../m10-fixtures.mjs';
@@ -223,7 +224,7 @@ export async function runReplayStudy(directory, { automaticOnly = false } = {}) 
       return { scope: 'Historical immutable evidence; original source revisions retained, not pooled', artifacts: paths.map(name => {
         const path = join(ROOT, '.cache/m1010', name); assert(existsSync(path), `Missing retained raw ${name}`);
         const bytes = readFileSync(path), report = JSON.parse(bytes);
-        return { path: relative(ROOT, path), bytes: bytes.length, sha256: sha256(bytes), sourceCommit: report.identity?.sourceCommit ?? report.sourceCommit ?? null };
+        return { path: relative(ROOT, path).split(sep).join('/'), bytes: bytes.length, sha256: sha256(bytes), sourceCommit: report.identity?.sourceCommit ?? report.sourceCommit ?? null };
       }) };
     });
     checkpoint.candidate('R1', { state: 'INCOMPLETE', mandatory: 'progressive720p30/60 plus all preregistered gates' });
@@ -347,7 +348,7 @@ export async function runReplayInputStudy(directory, priorDirectory) {
     fixtures = await startFixtures({ extensionOrigins: [`chrome-extension://${native.extensionId}`] });
     await step('environment', async () => ({ ...environment(), identity, browser: { version: await native.browser.version(), executableSha256,
       policy: 'default; no permission requests, no focus emulation' }, media: fixtures.media,
-      prior: { path: relative(ROOT, priorPath), bytes: priorBytes.length, sha256: sha256(priorBytes), sourceCommit: priorState.pin.sourceCommit },
+      prior: { path: relative(ROOT, priorPath).split(sep).join('/'), bytes: priorBytes.length, sha256: sha256(priorBytes), sourceCommit: priorState.pin.sourceCommit },
       scope: 'Independent input and raw media cadence only; no broker session or neural pipeline. Four-second fixtures loop; discontinuities retained.' }));
     for (const entry of R1_INPUT_CASES) await step(entry.id, async () => {
       const page = await native.context.newPage(), input = [], media = fixtures.media[entry.asset];
@@ -409,7 +410,7 @@ export async function runReplayInputStudy(directory, priorDirectory) {
   } finally { await native?.close(); await fixtures?.close(); }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === new URL(import.meta.url).pathname) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [phase, directory, option] = process.argv.slice(2);
   assert(directory && (phase === 'r1' && [undefined, '--automatic-only'].includes(option) || phase === 'r1-input' && option),
     'Usage: study.mjs r1 <directory> [--automatic-only] | r1-input <directory> <prior-directory>');
