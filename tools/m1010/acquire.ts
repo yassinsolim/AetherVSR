@@ -228,10 +228,11 @@ click('info', refresh); click('direct', () => direct()); click('refetch', refetc
 click('stop', stop);
 for (const type of ['play', 'pause', 'seek'] as const) click(type, () => command(type));
 document.getElementById('origin')!.addEventListener('click', () => {
-  if (!info?.permission) { record('permission', 'No progressive selected origin'); return; }
-  void chrome.permissions.request({ origins: [info.permission] }).then(granted => record('origin-permission', { pattern: info!.permission, granted }), error => record('permission-error', String(error)));
+  const pattern = info?.permission;
+  if (!pattern) { record('permission', 'No progressive selected origin'); return; }
+  void chrome.permissions.request({ origins: [pattern] }).then(granted => record('origin-permission', { pattern, granted }), error => record('permission-error', String(error)));
 });
-document.getElementById('revoke-origin')!.addEventListener('click', () => { if (info?.permission) void chrome.permissions.remove({ origins: [info.permission] }).then(removed => record('origin-revoked', removed)); });
+document.getElementById('revoke-origin')!.addEventListener('click', () => { if (info?.permission) void chrome.permissions.remove({ origins: [info.permission] }).then(removed => record('origin-revoked', removed), error => record('permission-error', String(error))); });
 document.getElementById('capture-permission')!.addEventListener('click', () => { void chrome.permissions.request({ permissions: ['tabCapture'] }).then(granted => record('capture-permission', granted), error => record('permission-error', String(error))); });
 const frame = (at: number, metadata: VideoFrameCallbackMetadata) => { if (disposed) return; frames.push({ at, mediaTime: metadata.mediaTime, presented: metadata.presentedFrames, width: metadata.width, height: metadata.height }); if (frames.length > 10000) frames.shift(); callback = video.requestVideoFrameCallback(frame); };
 callback = video.requestVideoFrameCallback(frame);

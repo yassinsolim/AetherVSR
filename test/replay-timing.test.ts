@@ -1,5 +1,8 @@
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+
+// Each test runs Node and often dozens of Git processes; starting them on Windows can exceed the 5 s default.
+vi.setConfig({ testTimeout: 20_000 });
 
 const check = (body: string): void => { execFileSync(process.execPath, ['--input-type=module', '-e', `
   import assert from 'node:assert/strict';
@@ -74,7 +77,7 @@ describe('RI batched artifact guard', () => {
     for(const path of ['../escape',root,'.cache/m1010r','.cache/m1010r/../../outside',ignored+'\\0'+other,null,42])assert.throws(()=>cachePaths([ignored,path]));
     assert.equal(calls.length,before,'Unsafe sets must not reach Git');
     mkdirSync(join(root,'.cache/m1010r/target'));
-    symlinkSync(join(root,'.cache/m1010r/target'),join(root,'.cache/m1010r/alias'),'dir');
+    symlinkSync(join(root,'.cache/m1010r/target'),join(root,'.cache/m1010r/alias'),'junction');
     assert.throws(()=>cachePaths([ignored,'.cache/m1010r/alias/evidence.json']),/Symlinked/);
     writeFileSync(join(root,ignored),'evidence');
     const reference={path:ignored,bytes:8,sha256:digest(Buffer.from('evidence'))};
@@ -532,7 +535,7 @@ describe('M10.10R immutable calibration checkpoints', () => {
       .replaceAll('import.meta.url',JSON.stringify('file://'+process.cwd()+'/tools/m1010r/build.mjs')),{format:'cjs'}).code;
     const contaminated={exports:{}};
     new Function('require','module','exports',compiled)(name=>name==='esbuild'?{...esbuild,build:options=>esbuild.build({...options,plugins:[{
-      name:'unit-transitive-neural-import',setup:builder=>builder.onLoad({filter:/[/]m1010r[/]probe[.]ts$/},args=>({
+      name:'unit-transitive-neural-import',setup:builder=>builder.onLoad({filter:/[/\\\\]m1010r[/\\\\]probe[.]ts$/},args=>({
         contents:"import '../../src/core/neural/model.js'; export class IdentityProbe {}",loader:'ts',resolveDir:dirname(args.path)}))}]})}
         :name==='../build-extension.mjs'?productionBuild:require(name),
       contaminated,contaminated.exports);
@@ -741,7 +744,7 @@ describe('M10.10R immutable calibration checkpoints', () => {
     const occupied=directory+'/occupied';mkdirSync(occupied);writeFileSync(occupied+'/foreign.json','{}');
     assert.throws(()=>openCalibrationCheckpoint(occupied,pin),/Fresh calibration directory must be empty/);
     assert.equal(readFileSync(occupied+'/foreign.json','utf8'),'{}');assert(!existsSync(occupied+'/state.json'));
-    mkdirSync(directory+'/target');symlinkSync('target',directory+'/alias','dir');
+    mkdirSync(directory+'/target');symlinkSync('target',directory+'/alias','junction');
     assert.throws(()=>openCalibrationCheckpoint(directory+'/alias',pin),/Symlinked artifact paths/);
     const attempts=directory+'/attempts';const checkpoint=openCalibrationCheckpoint(attempts,pin);
     writeFileSync(attempts+'/'+ids[1]+'-audio.f32le',Buffer.alloc(4));const before=readFileSync(attempts+'/state.json');

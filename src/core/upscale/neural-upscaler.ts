@@ -4,6 +4,7 @@ import { buildBlockedConvShader } from '../neural/conv.wgsl.js';
 import { buildUpsampleHeadShader } from '../neural/upsample-head.wgsl.js';
 import { buildBlitShader } from '../neural/blit.wgsl.js';
 import { weightBytes, type PackedModel } from '../neural/model.js';
+import { TemporalStabiliser } from '../neural/temporal.js';
 import type { EncodeContext, Upscaler, UpscalerConfig } from '../types.js';
 import { SampleWindow, summarise, type Aggregate } from '../metrics/stats.js';
 
@@ -24,12 +25,15 @@ export interface NeuralUpscalerOptions {
   readonly useF16: boolean;
   readonly ingestFormat: IngestFormat;
   readonly passDiagnostics: boolean;
+  /** Blend each frame with its own motion-compensated history to reduce flicker. */
+  readonly temporal: boolean;
 }
 
 const DEFAULT_OPTIONS: NeuralUpscalerOptions = {
   useF16: true,
   ingestFormat: 'rgba8unorm',
   passDiagnostics: true,
+  temporal: false,
 };
 
 /**
@@ -54,6 +58,7 @@ export interface NeuralMemoryReport {
   readonly activationPong: number;
   readonly ingestTexture: number;
   readonly outputTexture: number;
+  readonly temporal: number;
   readonly uniforms: number;
   readonly total: number;
 }
@@ -116,7 +121,11 @@ export class NeuralUpscaler implements Upscaler {
   private stemGroup: GPUBindGroup | null = null;
   private bodyGroups: GPUBindGroup[] = [];
   private headGroup: GPUBindGroup | null = null;
-  private blitGroup: GPUBindGroup | null = null;
+  /** The raw output first, then the two parities {@link TemporalStabiliser.encode} returns. */
+  private blitGroups: readonly GPUBindGroup[] = [];
+  private temporal: TemporalStabiliser | null = null;
+  /** Skips the temporal pass while false. Has no effect without the `temporal` option. */
+  stabilise = true;
 
   private outputTexture: GPUTexture | null = null;
   private outputView: GPUTextureView | null = null;
@@ -321,13 +330,12 @@ export class NeuralUpscaler implements Upscaler {
       label: 'aethervsr:nn:head',
       code: buildUpsampleHeadShader({
         inChannels: c,
-        scale: 2,
         useF16: this.useF16,
         format: 'rgba8unorm',
-        blockX: 2,
+        blockX: 4,
         blockY: 4,
         tileX: 8,
-        tileY: 4,
+        tileY: 8,
         globalResidual: true,
       }),
     });
@@ -351,7 +359,8 @@ export class NeuralUpscaler implements Upscaler {
     this.sampler = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' });
 
     // --- bind groups ----------------------------------------------------
-    this.bindSource(config.sourceKind === 'external' ? this.ingest.view : sampledSourceView as GPUTextureView);
+    const sourceView = config.sourceKind === 'external' ? this.ingest.view : sampledSourceView as GPUTextureView;
+    this.bindSource(sourceView);
     for (let i = 0; i < this.model.depth; i++) {
       const src = i % 2 === 0 ? this.ping : this.pong;
       const dst = i % 2 === 0 ? this.pong : this.ping;
@@ -370,16 +379,19 @@ export class NeuralUpscaler implements Upscaler {
       );
     }
 
-    // The stem writes ping; after `depth` body layers the result is in ping for
-    // even depth and pong for odd.
-    this.blitGroup = device.createBindGroup({
+    this.temporal = this.options.temporal
+      ? new TemporalStabiliser(device, sourceView, this.outputView, source)
+      : null;
+    const blitPipeline = this.blitPipeline;
+    const blitSampler = this.sampler;
+    this.blitGroups = [this.outputView, ...(this.temporal?.outputViews ?? [])].map((view) => device.createBindGroup({
       label: 'aethervsr:nn:blit',
-      layout: this.blitPipeline.getBindGroupLayout(0),
+      layout: blitPipeline.getBindGroupLayout(0),
       entries: [
-        { binding: 0, resource: this.sampler },
-        { binding: 1, resource: this.outputView },
+        { binding: 0, resource: blitSampler },
+        { binding: 1, resource: view },
       ],
-    });
+    }));
 
     if (this.options.passDiagnostics && device.features.has('timestamp-query')) {
       // Six slots for the three compute stages. Ingest and present are
@@ -397,22 +409,25 @@ export class NeuralUpscaler implements Upscaler {
 
     this.stemDispatch = [Math.ceil(source.width / 16), Math.ceil(source.height / 16)];
     this.bodyDispatch = [Math.ceil(source.width / 16), Math.ceil(source.height / 8), 1];
-    this.headDispatch = [Math.ceil((source.width * 2) / 16), Math.ceil((source.height * 2) / 16)];
+    this.headDispatch = [Math.ceil((source.width * 2) / 32), Math.ceil((source.height * 2) / 32)];
 
     const ingestBytes = pixels * (this.options.ingestFormat === 'rgba8unorm' ? 4 : 8);
     const outputBytes = pixels * 4 * 4;
+    const temporalBytes = this.temporal?.bytes ?? 0;
     this.memory = {
       weights: weightBytes(this.model, this.useF16),
       activationPing: activationBytes,
       activationPong: activationBytes,
       ingestTexture: ingestBytes,
       outputTexture: outputBytes,
+      temporal: temporalBytes,
       uniforms: 48 + 8 + 8,
       total:
         weightBytes(this.model, this.useF16) +
         activationBytes * 2 +
         ingestBytes +
         outputBytes +
+        temporalBytes +
         64,
     };
   }
@@ -444,9 +459,8 @@ export class NeuralUpscaler implements Upscaler {
 
     const stemGroup = this.stemGroup;
     const headGroup = this.headGroup;
-    const blitGroup = this.blitGroup;
     const blitPipeline = this.blitPipeline;
-    if (!stemGroup || !headGroup || !blitGroup || !blitPipeline) {
+    if (!stemGroup || !headGroup || !blitPipeline) {
       throw new Error('NeuralUpscaler.encode called before configure()');
     }
 
@@ -509,6 +523,11 @@ export class NeuralUpscaler implements Upscaler {
     headPass.setBindGroup(0, headGroup);
     headPass.dispatchWorkgroups(this.headDispatch[0], this.headDispatch[1], 1);
     headPass.end();
+
+    // The whole-stage span opened above closes on the present pass, so it
+    // includes the accumulation.
+    const parity = this.stabilise ? this.temporal?.encode(ctx.encoder) : undefined;
+    const blitGroup = this.blitGroups[parity === undefined ? 0 : 1 + parity] as GPUBindGroup;
 
     // 3. Present. The reconstruction writes an owned storage texture, which
     //    this copies to the swap-chain view. The blit's bind group references
@@ -653,6 +672,7 @@ export class NeuralUpscaler implements Upscaler {
       b?.destroy();
     }
     this.outputTexture?.destroy();
+    this.temporal?.destroy();
     this.querySet?.destroy();
     this.resolveBuf?.destroy();
     this.stagingBuf?.destroy();
@@ -678,7 +698,8 @@ export class NeuralUpscaler implements Upscaler {
     this.outputView = null;
     this.stemGroup = null;
     this.headGroup = null;
-    this.blitGroup = null;
+    this.blitGroups = [];
+    this.temporal = null;
     this.lastIngestView = null;
     this.memory = null;
   }

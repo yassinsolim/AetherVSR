@@ -3,12 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { endianness } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openNativeChrome } from '../m9-browser.mjs';
 import { nativeWindow } from '../m105-accounting.mjs';
 import { environment } from '../m1010/study.mjs';
-import { ROOT, DEFAULT_EXTENSION, DEFAULT_RI_EXTENSION, PROVENANCE_FILE, cachePath, cachePaths, digest, git, verifyBuild, verifyReference, verifyReferences as verifyArtifactReferences } from './build.mjs';
+import { ROOT, DEFAULT_EXTENSION, DEFAULT_RI_EXTENSION, PROVENANCE_FILE, cachePath, cachePaths, digest, git, rootPath, verifyBuild, verifyReference, verifyReferences as verifyArtifactReferences } from './build.mjs';
 
 export const FROZEN_BASELINE = '5b1a313e1d603b46471aebb70594e044a67d44d6';
 export const RI_FROZEN_BASELINE = 'f0c3c49fd6e01746ebc232850455da14ac347c63';
@@ -30,7 +30,7 @@ const json = value => `${JSON.stringify(value, null, 2)}\n`;
 const errorInfo = error => ({ message: String(error), stack: error?.stack ?? null });
 const reference = path => {
   const bytes = readFileSync(cachePath(path));
-  return { path: relative(ROOT, path), bytes: bytes.length, sha256: digest(bytes) };
+  return { path: rootPath(path), bytes: bytes.length, sha256: digest(bytes) };
 };
 
 export function studyIdentity(outdir = DEFAULT_EXTENSION, { instrument = false } = {}) {
@@ -58,7 +58,7 @@ export function studyIdentity(outdir = DEFAULT_EXTENSION, { instrument = false }
   assert(Object.keys(identity.provenance.sourceFiles).length > 0, 'Missing build-input hashes');
   for (const [name, expected] of Object.entries(identity.provenance.sourceFiles)) {
     const path = resolve(ROOT, name);
-    assert(path.startsWith(ROOT + '/'), 'Build input outside repository');
+    assert(path.startsWith(ROOT + sep), 'Build input outside repository');
     const bytes = readFileSync(path);
     assert.deepEqual({ bytes: bytes.length, sha256: digest(bytes) }, expected, `Build input changed: ${name}`);
   }
@@ -146,7 +146,7 @@ export function openCalibrationCheckpoint(directory, pin, cases = pin.studyVersi
       const path = paths[index], bytes = readFileSync(path), envelope = JSON.parse(bytes.toString('utf8'));
       assert.equal(envelope.id, id); assert.deepEqual(envelope.pin, pin);
       return [envelopeKey(id, analysis), { envelope,
-        reference: { path: relative(ROOT, path), bytes: bytes.length, sha256: digest(bytes) } }];
+        reference: { path: rootPath(path), bytes: bytes.length, sha256: digest(bytes) } }];
     }));
     verifyReferences([...envelopes.values()].map(value => value.envelope.result));
     return envelopes;
@@ -171,7 +171,7 @@ export function openCalibrationCheckpoint(directory, pin, cases = pin.studyVersi
   for (const id of state.completedExperimentIds) {
     assert(state.rawArtifacts[id], 'Missing completed raw reference');
     const raw = registerRaw(id, opening).envelope.result;
-    const interrupted = state.interruption?.path === relative(ROOT, join(root, `${id}-interrupted.json`));
+    const interrupted = state.interruption?.path === rootPath(join(root, `${id}-interrupted.json`));
     if (!['NOT_RUN', 'INTERRUPTED'].includes(raw.outcome) && !interrupted) assert(state.analysisArtifacts[id], 'Missing completed analysis');
     if (state.analysisArtifacts[id]) {
       const analysis = opening.get(envelopeKey(id, true));
@@ -390,7 +390,7 @@ export async function runCalibrationStudy(directory = DEFAULT_CALIBRATION, { out
   const cases = instrument ? RI_CASES : CALIBRATION_CASES, ids = cases.map(entry => entry.id);
   assert.equal(resolve(process.cwd()), ROOT, 'Run the native helper from the repository root');
   const identity = studyIdentity(outdir, { instrument }), root = cachePath(directory);
-  assert(root !== identity.directory && !root.startsWith(identity.directory + '/') && !identity.directory.startsWith(root + '/'), 'Study and package directories must be disjoint');
+  assert(root !== identity.directory && !root.startsWith(identity.directory + sep) && !identity.directory.startsWith(root + sep), 'Study and package directories must be disjoint');
   const analyzerScript = instrument ? RI_ANALYZER : ANALYZER;
   const analyzerPath = join(ROOT, analyzerScript), pythonPath = join(ROOT, PYTHON);
   assert(existsSync(analyzerPath) && existsSync(pythonPath), `Main must provide and review ${analyzerScript} and the existing Python environment before launch`);
