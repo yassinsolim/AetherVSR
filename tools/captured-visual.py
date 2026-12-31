@@ -74,12 +74,13 @@ def main() -> int:
             f"--results describes {named!r} but --model is "
             f"{os.path.basename(args.model)!r}; the roles would describe the wrong model"
         )
-    os.makedirs(args.out, exist_ok=True)
 
     scored = [
         (c["conditions"][args.condition]["clipMeanDiffVsCatmull"]["psnr"], c["id"], c["category"])
         for c in res["perClip"] if args.condition in c["conditions"]
     ]
+    if not scored:
+        raise SystemExit(f"{args.results!r} has no clip scored for --condition {args.condition!r}")
     scored.sort()
     # Rank-based names, not outcome names. Calling the worst clip a "loss" when
     # it is in fact a small win invents a failure case the evidence does not
@@ -91,6 +92,7 @@ def main() -> int:
         "median": scored[len(scored) // 2],
         "best": scored[-1],
     }
+    os.makedirs(args.out, exist_ok=True)
     if scored[0][0] > 0:
         print(f"  note: no losing clip at {args.condition}; worst is {scored[0][0]:+.4f} dB",
               file=sys.stderr)
@@ -130,7 +132,9 @@ def main() -> int:
         json.dump({
             "model": os.path.basename(args.model),
             "condition": args.condition,
-            "cropRule": "highest gradient energy in the reference, 128 px, 3x nearest zoom",
+            "cropRule": (
+                f"highest gradient energy in the reference, {args.crop} px, {args.zoom}x nearest zoom"
+            ),
             "clipRule": "measured delta ranked; worst, median and best clip selected before viewing",
         "resultsFile": args.results,
         "hasLosingClip": bool(scored[0][0] <= 0),

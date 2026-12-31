@@ -1,3 +1,4 @@
+import { compareToReference } from './compare.js';
 import { buildStemShader, packStemWeights } from '../core/neural/stem.wgsl.js';
 import { floatToHalf } from './conv-bench.js';
 
@@ -23,6 +24,8 @@ export interface StemVerifyResult extends StemVerifyCase {
   readonly maxAbsError: number;
   readonly meanAbsError: number;
   readonly referenceRange: readonly [number, number];
+  /** NaN or infinite elements; any fails the case, and `maxAbsError` cannot show them. */
+  readonly nonFinite: number;
   readonly passed: boolean;
   readonly elements: number;
 }
@@ -184,18 +187,7 @@ export async function verifyStem(
 
   const expected = referenceStem(c, texels, weightPlanar, biasData, mean, scale, kernel);
 
-  let maxAbs = 0;
-  let sumAbs = 0;
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (let i = 0; i < outElements; i++) {
-    const e = expected[i] as number;
-    const diff = Math.abs((actual[i] as number) - e);
-    if (diff > maxAbs) maxAbs = diff;
-    sumAbs += diff;
-    if (e < lo) lo = e;
-    if (e > hi) hi = e;
-  }
+  const comparison = compareToReference(actual, expected);
 
   for (const b of [weights, biases, output, params, readback]) b.destroy();
   texture.destroy();
@@ -203,10 +195,9 @@ export async function verifyStem(
   return {
     ...c,
     diagnostics,
-    maxAbsError: maxAbs,
-    meanAbsError: sumAbs / outElements,
-    referenceRange: [lo, hi],
-    passed: diagnostics.length === 0 && maxAbs <= tolerance,
+    ...comparison,
+    passed:
+      diagnostics.length === 0 && comparison.nonFinite === 0 && comparison.maxAbsError <= tolerance,
     elements: outElements,
   };
 }

@@ -8,10 +8,10 @@ function check(source: string) {
     import {runInNewContext} from 'node:vm';
     const compiled = await build({entryPoints:['apps/desktop/session.ts'], bundle:true,
       write:false, format:'iife', globalName:'DesktopBundle', plugins:[{name:'platform', setup(build) {
-        build.onResolve({filter:/core\\/(gpu\\/device|pipeline|upscale\\/(baseline-scaler|neural-upscaler)|neural\\/model)\\.js$/},
+        build.onResolve({filter:/(core\\/(gpu\\/device|pipeline|upscale\\/(baseline-scaler|neural-upscaler)|neural\\/model)|\\/gpu-warmup)\\.js$/},
           args => ({path:args.path, namespace:'platform'}));
         build.onLoad({filter:/.*/,namespace:'platform'}, () => ({contents:
-          'export const {acquireGpu,watchDeviceFailures,VideoPipeline,BaselineScaler,NeuralUpscaler,NEURAL_OPTIONAL_FEATURES,loadModel}=globalThis.platform;'}));
+          'export const {acquireGpu,watchDeviceFailures,VideoPipeline,BaselineScaler,NeuralUpscaler,NEURAL_OPTIONAL_FEATURES,loadModel,warmBaseline,warmNeural}=globalThis.platform;'}));
       }}]});
     const events=[], urls=new Set(), intervals=new Set(), devices=new Set(), watchers=new Map();
     const requests=[], modelRequests=[], pipelines=[], neuralStages=[];
@@ -61,17 +61,24 @@ function check(source: string) {
       }
       destroy(){this.stop();this.destroyed++;this.currentUpscaler.destroy();if(this.throwDestroy)throw Error('pipeline cleanup failed')}
     }
+    const warm={baseline:()=>Promise.resolve(),neural:()=>Promise.resolve()};
     const platform={VideoPipeline,BaselineScaler,NeuralUpscaler,NEURAL_OPTIONAL_FEATURES:['shader-f16'],
       acquireGpu(options){acquisitions++;const request=deferred();requests.push({...request,options});return request.promise},
       loadModel(url){const request=deferred();modelRequests.push({...request,url});return request.promise},
+      warmBaseline:(...args)=>warm.baseline(...args),warmNeural:(...args)=>warm.neural(...args),
       watchDeviceFailures(device,callback){watchers.set(device,callback);return ()=>watchers.delete(device)}};
     const makeGpu=(timestampQuery=true)=>{
-      const device={destroyed:0,destroy(){this.destroyed++;devices.delete(this)}};devices.add(device);
+      const device={features:new Set(['shader-f16']),limits:{maxTextureDimension2D:8192,maxStorageBufferBindingSize:134217728,maxBufferSize:268435456},
+        destroyed:0,destroy(){this.destroyed++;devices.delete(this)}};devices.add(device);
       return {device,capabilities:{timestampQuery,externalTexture:true,preferredCanvasFormat:'bgra8unorm',maxTextureDimension2D:8192,reportedLimits:{}},adapterReport:{fallbackAdapter:false}};
     };
-    const model=Object.freeze({identity:'immutable production'});
+    const model=Object.freeze({identity:'immutable production',features:16});
     const document=new Target();document.visibilityState='visible';
+    // Timeouts never fire by themselves: a test calls elapse() to run the pending ones and get their delays.
+    const timeouts=new Map();let nextTimeout=0;
+    const elapse=()=>{const due=[...timeouts.values()];timeouts.clear();return due.map(({callback,delay})=>{callback();return delay})};
     const context={platform,document,queueMicrotask,performance:{now:()=>now},
+      setTimeout:(callback,delay)=>{timeouts.set(++nextTimeout,{callback,delay});return nextTimeout},clearTimeout:id=>timeouts.delete(id),
       setInterval:callback=>{intervals.add(callback);return callback},clearInterval:callback=>intervals.delete(callback),
       URL:{createObjectURL:file=>{const url='blob:local/'+(++nextUrl);urls.add(url);events.push(['create',file.name]);return url},
         revokeObjectURL:url=>{assert(urls.delete(url));events.push(['revoke',url])}}};
@@ -88,7 +95,7 @@ function check(source: string) {
     }
     const video=new Video(),canvas={hidden:false,width:0,height:0};
     const {DesktopSession}=context.DesktopBundle;
-    const metadata=()=>{video.readyState=2;video.duration=100;video.videoWidth=1280;video.videoHeight=720;video.dispatchEvent(new Event('loadedmetadata'))};
+    const metadata=(width=1280,height=720)=>{video.readyState=2;video.duration=100;video.videoWidth=width;video.videoHeight=height;video.dispatchEvent(new Event('loadedmetadata'))};
     const finishSetup=async(session,playing,timestampQuery=true)=>{
       await flush();const gpu=makeGpu(timestampQuery);requests.at(-1).resolve(gpu);await flush();
       modelRequests.at(-1).resolve(model);await playing;return gpu;
@@ -104,6 +111,70 @@ function check(source: string) {
   `], { cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 60000 });
   expect(result.trim()).toBe('checked');
 }
+
+describe('DesktopSession shader warm-up', () => {
+  it('starts enhancement only after the baseline is compiled and neural only after its own warm-up', () => check(`
+    const baseline=deferred(),neural=deferred();const warmed=[];
+    warm.baseline=(device,kind,format)=>{warmed.push(['baseline',kind,format]);return baseline.promise};
+    warm.neural=(device,format,channels)=>{warmed.push(['neural',format,channels]);return neural.promise};
+    const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});metadata();
+    const playing=session.play();await flush();requests[0].resolve(makeGpu());await flush();
+    modelRequests[0].resolve({features:16});await flush();
+    assert.equal(video.paused,false);assert.equal(pipelines.length,0);assert.equal(session.snapshot().pending,true);
+    baseline.resolve();await playing;assert.equal(pipelines.length,1);
+    for(let index=0;index<100;index++)pipelines[0].frame();
+    assert.equal(session.runtime.snapshot().actualTier,'baseline');assert.equal(neuralStages.length,0);
+    neural.resolve();await flush();for(let index=0;index<100;index++)pipelines[0].frame();
+    assert.equal(session.runtime.snapshot().actualTier,'neural');
+    assert.deepEqual(warmed,[['baseline','external','bgra8unorm'],['neural','bgra8unorm',16]]);
+    session.destroy();assertReleased();
+  `));
+
+  it('keeps the baseline and reports why when neural shaders do not compile', () => check(`
+    warm.baseline=()=>Promise.reject(Error('configure reports this'));
+    warm.neural=()=>Promise.reject(Error('neural compile failed'));
+    const {session,pipeline}=await started();await flush();for(let index=0;index<100;index++)pipeline.frame();
+    assert.equal(session.runtime.snapshot().actualTier,'baseline');assert.equal(session.snapshot().error,null);
+    assert.match(session.snapshot().neuralIssue,/neural compile failed/);
+    session.load({name:'next.mp4'});assert.equal(session.snapshot().neuralIssue,null);session.destroy();assertReleased();
+  `));
+
+  it('drops a neural warm-up that finishes after its runtime was replaced', () => check(`
+    const old=deferred();warm.neural=()=>old.promise;
+    const {session}=await started();warm.neural=()=>new Promise(()=>{});
+    session.load({name:'next.mp4'});metadata();await finishSetup(session,session.play());
+    old.resolve();await flush();for(let index=0;index<100;index++)pipelines.at(-1).frame();
+    assert.equal(session.runtime.snapshot().actualTier,'baseline');assert.equal(neuralStages.length,0);
+    session.destroy();assertReleased();
+  `));
+});
+
+describe('DesktopSession source limits', () => {
+  it('keeps the baseline when the neural buffers do not fit the source', () => check(`
+    let warmed=0;warm.neural=()=>{warmed++;return Promise.resolve()};
+    const session=new DesktopSession(video,canvas);session.load({name:'4k.mp4'});metadata(3840,2160);
+    await finishSetup(session,session.play());await flush();session.setMode('neural');
+    for(let index=0;index<100;index++)pipelines[0].frame();
+    assert.equal(session.runtime.snapshot().actualTier,'baseline');assert.equal(canvas.hidden,false);assert.equal(warmed,0);
+    assert.equal(session.snapshot().error,null);assert.match(session.snapshot().neuralIssue,/3840x2160 needs 254 MiB/);
+    session.destroy();assertReleased();
+  `));
+
+  it('plays the original when the 2x output exceeds the texture limit', () => check(`
+    const session=new DesktopSession(video,canvas);session.load({name:'5k.mp4'});metadata(5120,2880);
+    const playing=session.play();await flush();requests[0].resolve(makeGpu());await playing;
+    assert.equal(video.paused,false);assert.equal(canvas.hidden,true);assert.equal(pipelines.length,0);assert.equal(devices.size,0);
+    assert.equal(session.snapshot().state,'unavailable');assert.match(session.snapshot().error,/5120x2880 exceeds the 8192 px/);
+    session.pause();await session.play();assert.equal(acquisitions,1);session.destroy();assertReleased();
+  `));
+
+  it('waits for the video dimensions before acquiring a GPU', () => check(`
+    const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});await session.play();
+    assert.equal(video.paused,false);assert.equal(acquisitions,0);
+    metadata();video.dispatchEvent(new Event('playing'));assert.equal(acquisitions,1);
+    await finishSetup(session,session.play());assert.equal(pipelines.length,1);session.destroy();assertReleased();
+  `));
+});
 
 describe('DesktopSession local media ownership', () => {
   it('selects metadata without autoplay or GPU acquisition and releases replaced URLs', () => check(`
@@ -162,7 +233,7 @@ describe('DesktopSession local media ownership', () => {
   `));
 
   it('releases a device acquired after destruction', () => check(`
-    const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});
+    const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});metadata();
     const playing=session.play();await flush();session.destroy();const late=makeGpu();requests[0].resolve(late);await playing;
     assert.equal(late.device.destroyed,1);assert.equal(pipelines.length,0);assert.equal(modelRequests.length,0);
     assert.equal(session.snapshot().pending,false);assertReleased();
@@ -208,7 +279,7 @@ describe('DesktopSession local media ownership', () => {
     session.destroy();assertReleased();assert.throws(()=>session.load({name:'late.mp4'}));await assert.rejects(session.play());
   `));
 
-  it.each(['pending', 'attached'])('fails closed on device faults while %s without pausing native audio or retrying', phase => check(`
+  it.each(['pending', 'attached'])('releases enhancement on device faults while %s without pausing native audio', phase => check(`
     const session=new DesktopSession(video,canvas);session.load({name:'clip.mp4'});metadata();
     const playing=session.play();await flush();const gpu=makeGpu();requests[0].resolve(gpu);await flush();
     ${phase === 'attached' ? 'modelRequests[0].resolve(model);await playing;pipelines[0].frame();' : ''}
@@ -216,10 +287,61 @@ describe('DesktopSession local media ownership', () => {
     fault('device lost');assert.equal(canvas.hidden,true);assert.equal(video.paused,false);assert.equal(urls.size,1);
     assert.equal(events.filter(event=>event[0]==='pause').length,pauses);assert.equal(gpu.device.destroyed,1);
     assert.equal(session.snapshot().state,'unavailable');assert.match(session.snapshot().error,/device lost/);
+    assert.equal(session.snapshot().recovering,true);
     modelRequests[0].resolve(model);await playing;await session.play();session.setMode('neural');assert.equal(acquisitions,1);
     session.load({name:'fresh.mp4'});metadata();await finishSetup(session,session.play());
     fault('obsolete fault');assert.equal(session.snapshot().error,null);assert.equal(acquisitions,2);
+    assert.deepEqual(elapse(),[]);session.destroy();assertReleased();
+  `));
+
+  it('rebuilds enhancement after a fault, then fails closed after two attempts per file', () => check(`
+    const {session,gpu}=await started();session.setMode('neural');pipelines[0].frame();
+    const recover=async delay=>{
+      assert.equal(session.snapshot().recovering,true);assert.deepEqual(elapse(),[delay]);
+      assert.equal(session.snapshot().recovering,false);assert.equal(session.snapshot().error,null);
+      return finishSetup(session,Promise.resolve());
+    };
+    watchers.get(gpu.device)('device lost');const second=await recover(1000);await flush();
+    pipelines[1].frame();assert.equal(canvas.hidden,false);assert.equal(session.snapshot().state,'playing');
+    assert.equal(session.runtime.snapshot().controller.mode,'neural');
+    watchers.get(second.device)('device lost');const third=await recover(4000);await flush();
+    watchers.get(third.device)('lost for good');
+    assert.equal(session.snapshot().recovering,false);assert.deepEqual(elapse(),[]);assert.equal(devices.size,0);
+    assert.equal(session.snapshot().state,'unavailable');assert.match(session.snapshot().error,/lost for good/);
+    session.pause();await session.play();assert.equal(acquisitions,3);assert.equal(video.paused,false);
+    session.load({name:'fresh.mp4'});metadata();const fresh=await finishSetup(session,session.play());
+    watchers.get(fresh.device)('device lost');assert.equal(session.snapshot().recovering,true);
+    session.destroy();assert.equal(timeouts.size,0);assertReleased();
+  `));
+
+  it('keeps trying when the first rebuild after a fault cannot get a device', () => check(`
+    const {session,gpu}=await started();watchers.get(gpu.device)('device lost');elapse();
+    requests[1].reject(Error('no adapter'));await flush();
+    assert.equal(session.snapshot().recovering,true);assert.deepEqual(elapse(),[4000]);
+    await finishSetup(session,Promise.resolve());await flush();pipelines.at(-1).frame();assert.equal(canvas.hidden,false);
     session.destroy();assertReleased();
+  `));
+
+  it('waits for playback to rebuild when the fault recovers while paused', () => check(`
+    const {session,gpu}=await started();session.pause();watchers.get(gpu.device)('device lost');elapse();
+    assert.equal(acquisitions,1);assert.equal(session.snapshot().state,'paused');
+    await finishSetup(session,session.play());assert.equal(acquisitions,2);assert.equal(pipelines.length,2);
+    session.destroy();assertReleased();
+  `));
+
+  it('does not retry enhancement after a native media error', () => check(`
+    const {session,gpu}=await started();watchers.get(gpu.device)('device lost');
+    video.error={code:3,message:'decode failure'};video.dispatchEvent(new Event('error'));
+    assert.equal(session.snapshot().recovering,false);assert.equal(timeouts.size,0);assert.equal(session.snapshot().state,'error');
+    session.destroy();assertReleased();
+  `));
+
+  it('lets a later play rebuild enhancement when a rejected play cancelled the retry', () => check(`
+    const {session,gpu}=await started();session.pause();watchers.get(gpu.device)('device lost');
+    video.play=()=>Promise.reject(Error('denied'));await assert.rejects(session.play(),/denied/);
+    assert.equal(timeouts.size,0);assert.equal(session.snapshot().state,'error');
+    video.play=Video.prototype.play;await finishSetup(session,session.play());
+    assert.equal(acquisitions,2);assert.equal(session.snapshot().error,null);session.destroy();assertReleased();
   `));
 
   it.each(['acquire', 'model'])('keeps the original playable after a current %s failure', phase => check(`

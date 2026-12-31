@@ -106,6 +106,21 @@ export function failureClassification(process, failure, progress, inspectionFail
     unsafe: Boolean(process.expired || process.signal || !failure || inspectionFailed || /Metal execution failed/.test(failure.error)) };
 }
 
+/** Re-derive a saved failure the way `nativeRun` classified it, including output that could not be parsed. */
+export function replayClassification(process, failureText, progressText, inspectionFailed = false) {
+  const failedProcess = process.exitCode !== 0 || process.expired || process.signal !== null;
+  if (!failedProcess || inspectionFailed) return failureClassification(process, null, [], inspectionFailed);
+  try {
+    return failureClassification(process, failureText === null ? null : JSON.parse(failureText),
+      (progressText ?? '').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)));
+  } catch { return failureClassification(process, null, [], true); }
+}
+
+/** `sweep` and `binding` must not exit 0 after a failed run or a verdict that rejects the backend. */
+export function runExitCode(result) {
+  return result.outcome === 'FAIL' || result.verdict === 'METAL REALTIME BACKEND NOT QUALIFIED' ? 1 : 0;
+}
+
 function expectedPins(manifest, reference) {
   return [...manifest.sourceFiles, manifest.binary, ...manifest.resources, ...manifest.references, manifest.referenceProvenance, reference];
 }
@@ -142,14 +157,14 @@ function inspectRun(directory, manifest, mode, candidate, precision, referencePa
   const pinFailure = pinObservationFailed(JSON.parse(verify(value.pinObservation)), expectedPins(manifest, launch.reference));
   if (value.outcome !== 'PASS') {
     assert.notEqual(value.outcome, 'NOT_STARTED');
-    const failure = value.nativeFailure ? JSON.parse(verify(value.nativeFailure)) : null;
-    const progress = value.progress ? verify(value.progress).toString().trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    const failure = value.nativeFailure ? verify(value.nativeFailure).toString() : null;
+    const progress = value.progress ? verify(value.progress).toString() : null;
     let inspectionFailed = pinFailure;
     if (process.exitCode === 0 && !process.expired && process.signal === null) {
       try { checkedNativeEvidence(join(dirname(resolve(ROOT, value.launch.path)), 'native'), manifest, mode, candidate, precision, referencePath); }
       catch { inspectionFailed = true; }
     }
-    const derived = failureClassification(process, failure, progress, inspectionFailed);
+    const derived = replayClassification(process, failure, progress, inspectionFailed);
     assert.equal(value.outcome, derived.outcome); assert.equal(value.unsafe, derived.unsafe);
     return value;
   }
@@ -281,6 +296,7 @@ export async function sweep(path) {
     ...(selected ? {} : { verdict: 'METAL REALTIME BACKEND NOT QUALIFIED' }) };
   write(join(directory, 'selection.json'), selection);
   console.log(JSON.stringify({ selected, selection: artifact(join(directory, 'selection.json')) }));
+  return selection;
 }
 
 function checkedSelection(directory, manifest) {
@@ -396,6 +412,7 @@ export async function binding(path, ordinal) {
     manifest: artifact(join(directory, 'manifest.json')), selection: artifact(join(directory, 'selection.json')), parity: artifact(parityPath),
     selected: selection.selected, runs, verdict: classify(runs, true) };
   write(join(directory, 'binding.json'), report); clean(); console.log(JSON.stringify({ verdict: report.verdict, report: artifact(join(directory, 'binding.json')) }));
+  return report;
 }
 
 export function report(path) {
@@ -421,9 +438,9 @@ export function report(path) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [mode, argument, ordinal] = process.argv.slice(2);
   if (mode === 'freeze') await freeze(argument);
-  else if (mode === 'sweep') await sweep(argument);
+  else if (mode === 'sweep') process.exitCode = runExitCode(await sweep(argument));
   else if (mode === 'reference') await freshReference(argument);
-  else if (mode === 'binding') await binding(argument, Number(ordinal));
+  else if (mode === 'binding') process.exitCode = runExitCode(await binding(argument, Number(ordinal)));
   else if (mode === 'report') { const value = report(argument); write(ordinal, value); console.log(JSON.stringify({ verdict: value.verdict, output: ordinal })); }
   else if (mode === 'check') { assert.deepEqual(read(ordinal), report(argument)); console.log('PASS: complete Phase-1.5 evidence reproduced'); }
   else throw new Error('Usage: optimize.mjs freeze ID | sweep|reference|binding STUDY');

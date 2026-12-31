@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import statistics as st
 import subprocess
 import sys
@@ -58,6 +59,18 @@ def build_common_set(pairs_meta: dict, sources: str, manifest: str, out: str,
     index: list[dict] = []
     for cid in sorted(pairs_meta["valClips"]):
         src = os.path.join(sources, clips[cid]["source_file"])
+        stat = os.stat(src)
+        # The frames below are reused between runs, so they must name what made
+        # them: a changed source or setting would otherwise score the old frames.
+        key = {"source": os.path.abspath(src), "bytes": stat.st_size, "mtimeNs": stat.st_mtime_ns,
+               "fps": fps, "frames": SEQ_FRAMES, "gopParams": GOP_PARAMS}
+        key_path = os.path.join(out, cid, "key.json")
+        cached = None
+        if os.path.exists(key_path):
+            with open(key_path, encoding="utf-8") as fh:
+                cached = json.load(fh)
+        if cached != key:
+            shutil.rmtree(os.path.join(out, cid), ignore_errors=True)
         hr_dir = os.path.join(out, cid, "hr")
         if not os.path.isdir(hr_dir) or len(os.listdir(hr_dir)) < SEQ_FRAMES:
             os.makedirs(hr_dir, exist_ok=True)
@@ -90,6 +103,9 @@ def build_common_set(pairs_meta: dict, sources: str, manifest: str, out: str,
                 ])
                 os.remove(clip)
             index.append({"clip": cid, "crf": crf, "hr": hr_dir, "lr": lr_dir})
+        if cached != key:
+            with open(key_path, "w", encoding="utf-8") as fh:
+                json.dump(key, fh, indent=1)
     return {"index": index, "crfs": crfs, "clips": sorted(pairs_meta["valClips"])}
 
 
