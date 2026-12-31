@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BudgetGuard } from '../src/core/upscale/budget-guard.js';
+import { BudgetGuard, type BudgetDecision } from '../src/core/upscale/budget-guard.js';
 import { SampleWindow, summarise } from '../src/core/metrics/stats.js';
 
 /** Falls back by feeding n over-budget samples; returns the now of the fallback. */
@@ -40,13 +40,13 @@ describe('BudgetGuard probe scheduling boundaries', () => {
     let now = forceFallback(guard, 14);
     now += 40;
     expect(guard.tick(now).changed).toBe(true); // probe starts
-    let failed = null;
+    let failed: BudgetDecision | null = null;
     for (let i = 0; i < 6 && !failed; i++) { // dwell 2: two consecutive over-budget windows
       now += 16.67;
       const d = guard.record(14, now);
       if (d.changed) failed = d;
     }
-    expect(failed.state).toBe('fallback');
+    expect(failed!.state).toBe('fallback');
     // Backoff doubled: the next probe waits 80 ms, not 40.
     expect(guard.tick(now + 39.9).changed).toBe(false);
     expect(guard.tick(now + 80.1).changed).toBe(true);
