@@ -472,7 +472,7 @@ function idleCalibration() {
     parent = rows.find(row => row.pid === parent)?.parent;
   }
   const conflicts = rows.filter(row => !ancestors.has(row.pid) &&
-    /tools\/m9-(?:runtime|calibration|lifecycle)\.mjs(?:\s|$)|startCalibration\s*\(|runtime-bench\.ts/.test(row.command));
+    /tools\/m9-(?:runtime|calibration|lifecycle|live|output-parity)\.mjs(?:\s|$)|startCalibration\s*\(|runtime-bench\.ts/.test(row.command));
   check(conflicts.length === 0, `Concurrent M9 calibration/lifecycle process detected (PIDs ${conflicts.map(row => row.pid).join(', ')})`);
   return { checkedAt: new Date().toISOString(), conflictingProcesses: conflicts.length,
     scope: 'Process argv scan plus required operator idle declaration; cannot detect arbitrary code in another browser' };
