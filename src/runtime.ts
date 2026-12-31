@@ -2,7 +2,7 @@ import { RuntimeController, type RuntimeMode, type RuntimeSnapshot } from './cor
 import { RuntimeSession } from './core/metrics/runtime-session.js';
 import { BaselineScaler } from './core/upscale/baseline-scaler.js';
 import type { VideoPipeline, PipelineGpuSample, PipelineConfiguration } from './core/pipeline.js';
-import type { FrameTick, Upscaler } from './core/types.js';
+import type { FrameTick, Size, Upscaler } from './core/types.js';
 
 export class RuntimeDriver {
   readonly controller: RuntimeController;
@@ -12,6 +12,7 @@ export class RuntimeDriver {
   onFrame: ((tick: FrameTick) => void) | null = null;
   onConfigure: ((config: PipelineConfiguration) => void) | null = null;
   private factory: (() => Upscaler) | null = null;
+  private neuralLimit: ((source: Size) => string | null) | null = null;
   private active = false;
   private fatal = false;
   private disposed = false;
@@ -39,6 +40,12 @@ export class RuntimeDriver {
       if (this.fatal) return;
       this.apply(this.controller.record(sample, performance.now()));
     };
+    pipeline.onSourceChange = source => {
+      // The stage would otherwise be configured at the new size before onConfiguration runs.
+      if (!this.fatal && pipeline.currentUpscaler.neural && this.neuralLimit?.(source)) {
+        pipeline.setUpscaler(new BaselineScaler('catmull-rom'));
+      }
+    };
     pipeline.onConfiguration = config => {
       if (this.fatal) return;
       this.session.recordConfiguration(config);
@@ -48,7 +55,7 @@ export class RuntimeDriver {
       if (config.sourceChanged) {
         this.cadenceReady = false;
         this.cadenceStarted = this.controller.snapshot(now).activeMs;
-        this.controller.setAvailable(false, now);
+        this.syncAvailable(now);
         this.controller.setWorkload(this.width, this.height, 60, now);
       }
       this.controller.bindGeneration(config.generation, now);
@@ -70,7 +77,7 @@ export class RuntimeDriver {
       if (!this.cadenceReady && (observed.cadence.cleanBaselineIntervals >= 30 ||
         this.controller.snapshot(now).activeMs - this.cadenceStarted >= 1500)) {
         this.cadenceReady = true;
-        this.controller.setAvailable(this.timestamps && this.factory !== null, now);
+        this.syncAvailable(now);
       }
       this.onFrame?.(tick);
       if (this.fatal) return;
@@ -111,11 +118,19 @@ export class RuntimeDriver {
       corruptedVideoFrames: quality.corruptedVideoFrames };
   }
 
-  setNeuralFactory(factory: () => Upscaler): void {
+  /** `limit` says why a source cannot run on the neural stage; such sources stay on the baseline. */
+  setNeuralFactory(factory: () => Upscaler, limit: ((source: Size) => string | null) | null = null): void {
     if (this.fatal) return;
     this.factory = factory;
-    const now = performance.now();
-    this.apply(this.controller.setAvailable(this.timestamps && this.cadenceReady, now));
+    this.neuralLimit = limit;
+    this.apply(this.syncAvailable(performance.now()));
+  }
+
+  private syncAvailable(now: number): RuntimeSnapshot {
+    const limit = this.neuralLimit?.({ width: this.width, height: this.height }) ?? null;
+    const waiting = this.factory === null ? 'neural model not loaded' : 'collecting source cadence';
+    return this.controller.setAvailable(this.timestamps && this.cadenceReady && this.factory !== null && limit === null,
+      now, this.timestamps ? limit ?? waiting : undefined);
   }
 
   setMode(mode: RuntimeMode): void {
@@ -161,7 +176,7 @@ export class RuntimeDriver {
     this.cadenceReady = false;
     this.cadenceStarted = this.controller.snapshot(now).activeMs;
     this.session.sourceChanged();
-    this.controller.setAvailable(false, now);
+    this.syncAvailable(now);
     this.controller.setWorkload(this.video.videoWidth, this.video.videoHeight, 60, now);
     this.apply(this.controller.snapshot(now));
     this.bind();
@@ -212,6 +227,7 @@ export class RuntimeDriver {
     try { this.fail('disposed'); } catch (error) { errors.push(error); }
     clearInterval(this.interval);
     this.factory = null;
+    this.neuralLimit = null;
     this.onChange = null;
     this.onFrame = null;
     this.onSample = null;
@@ -219,6 +235,7 @@ export class RuntimeDriver {
     this.pipeline.onGpuSample = null;
     this.pipeline.onFrame = null;
     this.pipeline.onConfiguration = null;
+    this.pipeline.onSourceChange = null;
     for (const [target, event, listener] of this.listeners.splice(0)) {
       try { target.removeEventListener(event, listener); } catch (error) { errors.push(error); }
     }
