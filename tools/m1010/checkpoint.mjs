@@ -18,12 +18,14 @@ export function openCheckpoint(directory, pin) {
   };
   assert.equal(state.schemaVersion, 1);
   assert.deepEqual(state.pin, pin, 'Study/source/browser identity changed; explicit new study required');
-  const validateId = id => assert(typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(id), 'Invalid experiment ID');
+  // `state` names the checkpoint file itself, and does so in any case on Windows and macOS volumes.
+  const validateId = id => assert(typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(id) &&
+    id.toLowerCase() !== 'state', 'Invalid experiment ID');
   const artifact = id => { validateId(id); return join(root, `${id}.json`); };
   const verifyReferences = value => {
     if (!value || typeof value !== 'object') return;
     if (typeof value.path === 'string' && typeof value.sha256 === 'string' && Number.isSafeInteger(value.bytes)) {
-      const referenced = resolve(value.path.startsWith('.cache/') ? ROOT : root, value.path);
+      const referenced = resolve(/^\.cache[\\/]/.test(value.path) ? ROOT : root, value.path);
       assert(referenced.startsWith(join(ROOT, '.cache/m1010/')), 'Raw reference outside ignored study storage');
       const bytes = readFileSync(referenced);
       assert.equal(bytes.length, value.bytes, 'Retained raw byte count changed');
@@ -37,10 +39,11 @@ export function openCheckpoint(directory, pin) {
     verifyReferences(report.result);
     return { report, reference: { path: `${id}.json`, bytes: bytes.length, sha256: sha256(bytes) } };
   };
-  const save = () => {
-    const temporary = join(root, `.state-${randomUUID()}.json`);
-    writeFileSync(temporary, JSON.stringify(state, null, 2), { flag: 'wx' }); renameSync(temporary, path);
+  const publish = (kind, value, destination) => {
+    const temporary = join(root, `.${kind}-${randomUUID()}.json`);
+    writeFileSync(temporary, value, { flag: 'wx' }); renameSync(temporary, destination);
   };
+  const save = () => publish('state', JSON.stringify(state, null, 2), path);
   assert.equal(new Set(state.completedExperimentIds).size, state.completedExperimentIds.length);
   assert.deepEqual(Object.keys(state.rawArtifacts).sort(), [...state.completedExperimentIds].sort());
   for (const id of state.completedExperimentIds) assert.deepEqual(read(id).reference, state.rawArtifacts[id], 'Retained artifact changed');
@@ -63,13 +66,19 @@ export function openCheckpoint(directory, pin) {
     },
     begin(id) {
       validateId(id); assert(!state.completedExperimentIds.includes(id), 'Completed experiment is immutable');
+      assert(!existsSync(artifact(id)), 'Artifact name is already taken');
       assert(state.activeExperimentId === null || state.activeExperimentId === id, 'Unfinished experiment must be resolved first');
       state.activeExperimentId = id; save();
     },
     complete(id, result) {
       assert.equal(state.activeExperimentId, id); assert(!state.completedExperimentIds.includes(id));
-      writeFileSync(artifact(id), JSON.stringify({ experimentId: id, pin, completedAt: new Date().toISOString(), result }, null, 2), { flag: 'wx' });
-      state.completedExperimentIds.push(id); state.rawArtifacts[id] = read(id).reference;
+      const text = JSON.stringify({ experimentId: id, pin, completedAt: new Date().toISOString(), result }, null, 2);
+      // Checked before publication: an artifact is immutable, so a bad reference in one would block every resume.
+      verifyReferences(JSON.parse(text).result);
+      assert(!existsSync(artifact(id)), 'Retained artifact cannot be overwritten');
+      publish('artifact', text, artifact(id));
+      const { reference } = read(id);
+      state.completedExperimentIds.push(id); state.rawArtifacts[id] = reference;
       state.activeExperimentId = null; state.requiredNextManualAction = null; save();
     },
     manual(action) {
