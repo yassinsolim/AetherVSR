@@ -2,6 +2,7 @@ import { acquireGpu, watchDeviceFailures, type GpuContext } from '../core/gpu/de
 import type { PackedModel } from '../core/neural/model.js';
 import { VideoPipeline } from '../core/pipeline.js';
 import { BaselineScaler } from '../core/upscale/baseline-scaler.js';
+import { neuralStorageLimit } from '../core/upscale/neural-limits.js';
 import { NeuralUpscaler, NEURAL_OPTIONAL_FEATURES, type NeuralMemoryReport } from '../core/upscale/neural-upscaler.js';
 import type { RuntimeMode, RuntimeState, RuntimeTier } from '../core/upscale/runtime-controller.js';
 import { RuntimeDriver } from '../runtime.js';
@@ -178,10 +179,11 @@ export class VideoAttachment {
         this.outputReady = true;
         this.style('visibility', 'visible');
       };
+      const { features } = this.model!;
       driver.setNeuralFactory(() => {
         this.stage = new NeuralUpscaler(this.model!, { passDiagnostics: true });
         return this.stage;
-      });
+      }, source => neuralStorageLimit(source, features, gpu.device.features.has('shader-f16'), gpu.capabilities.reportedLimits));
       this.checkGeometry();
     } catch (error) {
       if (!this.disposed) this.failExecution(error);
@@ -488,8 +490,8 @@ export class VideoAttachment {
   private failExecution(error: unknown): void {
     if (this.failSource()) return;
     const actual = this.videoPipeline?.error ?? error;
-    const security = typeof actual === 'object' && actual !== null && 'name' in actual && actual.name === 'SecurityError';
-    this.fail(security ? 'cors-blocked' : 'error', this.message(actual));
+    const name = typeof actual === 'object' && actual !== null && 'name' in actual ? actual.name : null;
+    this.fail(name === 'SecurityError' ? 'cors-blocked' : name === 'OutputSizeError' ? 'unsupported-media' : 'error', this.message(actual));
   }
 
   private fail(code: StatusCode, message: string): void {

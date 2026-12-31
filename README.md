@@ -361,10 +361,10 @@ attribute is modified, replaced or reparented; only extension-owned DOM is added
 and removed.
 
 The production extension payload SHA256 is
-`7bf29eeea3a22d8ef61f05852edb1bf94f0885aafd12939159062ae8e44addd3`. It carries
-the faster shaders described in [BENCHMARKS.md](BENCHMARKS.md), so it is no longer
-the payload [verified at the M13 Phase 2 freeze](results/m13-phase2-verification.json);
-that verification has not been repeated on Apple hardware. The 6,291-parameter
+`f88987c328f0ff388c0187e60863f14d633150d3305487177b3595f025c4ee60` (the merge of
+PR #11 with the Windows test portability fixes rebuilt it; it is no longer the
+payload [verified at the M13 Phase 2 freeze](results/m13-phase2-verification.json),
+and that verification has not been repeated on Apple hardware). The 6,291-parameter
 C16D2 model is unchanged: SHA256
 `d76fae7a295cdcdaecb44e39f8c87ff68a59ca1e07fc7cfc347d252d3cad358a`. This is a
 load-unpacked MVP, not store publication or broad player compatibility.
