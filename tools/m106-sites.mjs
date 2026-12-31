@@ -258,7 +258,7 @@ export async function runVideojs(prefix, referencePath, resumePath) {
   let native;
   try {
     for(const item of cases.slice(report.results.length)){
-      const result={case:item,completion:'UNVERIFIED',comparable:false,actions:[],checks:[],failures:[],errors:{counts:{},samples:[],omittedSamples:0},events:[],stalls:[]};report.results.push(result);
+      const result={case:item,completion:'UNVERIFIED',comparable:false,actions:[],checks:[],failures:[],errors:{counts:{},samples:[],omittedSamples:0},events:[],stalls:null};report.results.push(result);
       const record=(name,data)=>result.events.push({name,data:safeEvidence(data)});
       native=item.arm==='P'?await openNativeChrome():await openExtension(build,record);
       let page,tabId,stopErrors,raw,opening,work,manifests;
