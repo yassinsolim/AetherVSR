@@ -149,7 +149,9 @@ export async function verifyPixelShuffle(
   };
 
   const maxAbs = compare(false);
-  const transposedError = compare(true);
+  // The transposed ordering must be clearly wrong, or the test cannot tell
+  // the two apart and proves nothing about sub-pixel placement.
+  const detectsTransposition = compare(true) > tolerance * 4;
 
   for (const b of [activations, params, readback]) b.destroy();
   dst.destroy();
@@ -158,11 +160,9 @@ export async function verifyPixelShuffle(
     ...c,
     diagnostics,
     maxAbsError: maxAbs,
-    passed: diagnostics.length === 0 && maxAbs <= tolerance,
+    passed: diagnostics.length === 0 && maxAbs <= tolerance && detectsTransposition,
     outputPixels: outW * outH,
-    // The transposed ordering must be clearly wrong, or the test cannot tell
-    // the two apart and proves nothing about sub-pixel placement.
-    detectsTransposition: transposedError > tolerance * 4,
+    detectsTransposition,
     clampChecked: true,
   };
 }

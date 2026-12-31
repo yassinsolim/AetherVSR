@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, hostname, platform, release } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { launchGuard } from '../launch-guard.mjs';
 import { captureTask, cleanupRuntime, compareCaptures, MODEL_SHA256, pauseRuntime, runtimeState,
   seekPaused, SOURCE_SHA256, TIMES } from '../m10-output-parity.mjs';
 
@@ -148,15 +149,8 @@ export async function runParity(directory = '.cache/m11/parity-01') {
     assert(!finishing, 'Parity attempt stopped');
     return result;
   };
-  const acquire = async (factory, label) => {
-    let abandoned = false;
-    const pending = Promise.resolve().then(factory).then(async resource => {
-      if (abandoned || finishing) { await resource.close(); throw new Error(`Late ${label} closed`); }
-      return resource;
-    });
-    try { return await step(pending, label, 60000); }
-    catch (error) { abandoned = true; throw error; }
-  };
+  const launches = launchGuard(() => finishing !== undefined);
+  const acquire = (factory, label) => launches.launch(factory, label, pending => step(pending, label, 60000));
   const closeOwned = async kind => {
     const resource = kind === 'chrome' ? native : kind === 'electron' ? application : server;
     if (!resource) return;
@@ -189,8 +183,13 @@ export async function runParity(directory = '.cache/m11/parity-01') {
       clearTimeout(watchdog);
       const hardStop = setTimeout(() => { fail('Hard teardown deadline; owned-resource cleanup incomplete'); save(); process.exit(1); }, 45000);
       try {
+        try { await bounded?.(launches.settled(), 25000, 'Close pending launch'); } catch (error) { fail(error); }
         for (const kind of ['chrome', 'electron', 'server']) {
           try { await closeOwned(kind); } catch (error) { fail(error); }
+        }
+        for (const kind of ['chrome', 'electron']) if (report.cleanup[kind] !== false) {
+          try { rmSync(join(output, `${kind}-profile`), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+          catch (error) { fail(`Remove ${kind} profile: ${error}`); }
         }
         try {
           if (report.sourceBefore) {
