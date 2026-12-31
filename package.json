@@ -20,7 +20,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "check:m1010r": "node tools/m1010r/check.mjs",
-    "lint": "eslint . --ignore-pattern 'dist-extension/**' --ignore-pattern 'dist-extension-test/**'",
+    "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -36,7 +36,7 @@
     "onnxruntime-web": "^1.29.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.0",
-    "vite": "^7.1.12",
+    "vite": "^7.3.8",
     "vitest": "^3.2.4"
   },
   "allowScripts": {
