@@ -432,13 +432,13 @@ def test_registered_command_exact_budget_and_smoke(plan, tmp_path):
 def test_logs_are_visible_and_preserved_without_training(tmp_path, capsys):
     command = [sys.executable, "-c", "import sys; print('synthetic stdout'); print('synthetic stderr', file=sys.stderr)"]
     out, err = tmp_path / "stdout.log", tmp_path / "stderr.log"
-    code, duration = experiment.run_logged(command, tmp_path, out, err)
+    code, duration = experiment.run_logged(command, tmp_path, out, "stdout", err, "stderr")
     assert code == 0 and duration > 0
     captured = capsys.readouterr()
     assert "synthetic stdout" in captured.out and "synthetic stderr" in captured.err
     assert out.read_text() == "synthetic stdout\n" and err.read_text() == "synthetic stderr\n"
     with pytest.raises(FileExistsError):
-        experiment.run_logged(command, tmp_path, out, err)
+        experiment.run_logged(command, tmp_path, out, "stdout", err, "stderr")
 
 
 @pytest.fixture
@@ -458,7 +458,7 @@ def test_failure_retains_start_logs_and_incomplete_record(execution_context, mon
     root, plan, registered, inputs, code, machine = execution_context
     attempts = []
 
-    def fake_run(command, root, stdout, stderr):
+    def fake_run(command, root, stdout, stdout_name, stderr, stderr_name):
         attempts.append(command)
         stdout.write_text("synthetic partial progress\n")
         stderr.write_text("synthetic failure\n")
