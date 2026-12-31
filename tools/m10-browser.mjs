@@ -29,12 +29,20 @@ export async function until(read, accept = Boolean, timeout = 10000, signal) {
   let last;
   do {
     signal?.throwIfAborted();
-    last = await bounded(Promise.resolve().then(read), Math.max(1, end - Date.now()));
+    // A read that starts just before the deadline still gets a fair allowance:
+    // cutting it short would report a hung page when only the condition failed.
+    last = await bounded(Promise.resolve().then(read), Math.max(end - Date.now(), Math.min(timeout, 1000)));
     signal?.throwIfAborted();
     if (accept(last)) return last;
     await new Promise(done => setTimeout(done, 100));
   } while (Date.now() < end);
   throw new Error(`Condition timed out: ${JSON.stringify(last)}`);
+}
+/** Regular files under `directory`, with `/` separators on every platform. */
+export function listBuildFiles(directory) {
+  return readdirSync(directory, { recursive: true })
+    .filter(name => { const info = lstatSync(join(directory, name)); assert(!info.isSymbolicLink()); return info.isFile(); })
+    .map(name => name.replaceAll('\\', '/')).sort();
 }
 export function verifyBuild(testBuild = false, ignoredOutput) {
   const directory = join(ROOT, testBuild ? 'dist-extension-test' : 'dist-extension');
@@ -48,8 +56,7 @@ export function verifyBuild(testBuild = false, ignoredOutput) {
   assert.equal(provenance.buildKind, testBuild ? 'test' : 'production');
   const names = ['content.js', 'manifest.json', 'models/production.json', 'popup.css', 'popup.html', 'popup.js', 'service-worker.js'];
   assert.deepEqual(Object.keys(provenance.files).sort(), names);
-  const actual = readdirSync(directory, { recursive: true }).filter(name => { const info = lstatSync(join(directory, name)); assert(!info.isSymbolicLink()); return info.isFile(); }).sort();
-  assert.deepEqual(actual, ['build-provenance.json', ...names].sort());
+  assert.deepEqual(listBuildFiles(directory), ['build-provenance.json', ...names].sort());
   for (const name of names) { const bytes = readFileSync(join(directory, name)); assert.deepEqual(provenance.files[name], { sha256: sha256(bytes), bytes: bytes.length }, name); }
   assert.equal(provenance.bundleSha256, sha256(names.map(name => `${name}\0${provenance.files[name].sha256}\n`).join('')));
   assert.equal(provenance.totalBytes, names.reduce((sum, name) => sum + provenance.files[name].bytes, 0));

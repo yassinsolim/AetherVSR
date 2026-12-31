@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { ROOT, sha256 } from '../m10-fixtures.mjs';
 import { nativeWindow } from '../m105-accounting.mjs';
+import { closeThenSave } from '../m10-performance.mjs';
 import { studyIdentity, openResearch } from './native.mjs';
 import { startFixtures } from './fixtures.mjs';
 
@@ -325,6 +326,10 @@ export async function runMediaMatrix(prefix) {
       console.log(JSON.stringify({ phase: 'replay', name, result: result.result && { playable: result.result.playable, originClean: result.result.originClean, importable: result.result.importable }, fetchable: result.fetch?.fetchable, error: result.error ?? null }));
     }
   } catch (error) { report.error = String(error); }
-  finally { await native?.close(); await fixtures?.close(); report.finished = new Date().toISOString(); writeFileSync(`${prefix}.json`, JSON.stringify(report, null, 2), { flag: 'wx' }); }
+  finally {
+    await closeThenSave([native, fixtures], report, () => {
+      report.finished = new Date().toISOString(); writeFileSync(`${prefix}.json`, JSON.stringify(report, null, 2), { flag: 'wx' });
+    });
+  }
   return report;
 }

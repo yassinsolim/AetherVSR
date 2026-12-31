@@ -23,6 +23,9 @@ mkdir -p "$OUTDIR"
 # drawn from.
 for seed in "${SEEDS[@]}"; do
   out="$OUTDIR/seed${seed}.json"
+  # train.py writes its output in place, so an interrupted run can leave a cut
+  # model. Only a finished one gets the name the check below trusts.
+  partial="$out.partial"
   if [ -f "$out" ]; then
     echo "== seed $seed already trained, skipping =="
     continue
@@ -32,7 +35,7 @@ for seed in "${SEEDS[@]}"; do
     --corpus data/corpus \
     --split data/splits/corpus-v3.json \
     --degradation "$PROFILE" \
-    --out "$out" \
+    --out "$partial" \
     --channels 16 \
     --depth 2 \
     --patch 128 \
@@ -41,6 +44,7 @@ for seed in "${SEEDS[@]}"; do
     --batch 32 \
     --lr 3e-3 \
     --seed "$seed"
+  mv -- "$partial" "$out"
 done
 
 echo "== all seeds done: $OUTDIR =="
