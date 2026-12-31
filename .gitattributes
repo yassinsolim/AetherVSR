@@ -1,3 +1,2 @@
-# Builds are pinned by SHA-256, so check text out with the committed line endings
-# even when core.autocrlf is on (the Git for Windows default).
+# The extension payload is pinned by hash; CRLF checkouts on Windows change its bytes.
 * text=auto eol=lf

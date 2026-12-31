@@ -5,13 +5,17 @@ import {
   type GpuContext,
 } from './core/gpu/device.js';
 import { VideoPipeline, type PipelineStats } from './core/pipeline.js';
+import { CanvasTarget } from './core/present/canvas-target.js';
 import { BaselineScaler, UPSCALER_OPTIONAL_FEATURES } from './core/upscale/baseline-scaler.js';
+import { CompareUpscaler } from './core/upscale/compare-upscaler.js';
 import { NeuralUpscaler, NEURAL_OPTIONAL_FEATURES } from './core/upscale/neural-upscaler.js';
 import type { RuntimeMode, RuntimeSnapshot } from './core/upscale/runtime-controller.js';
 import { loadModel } from './core/neural/model.js';
 import { RuntimeDriver } from './runtime.js';
 import type { RuntimeLoad } from './bench/runtime-load.js';
+import { TelemetryHud } from './ui/hud.js';
 import { DiagnosticOverlay, OVERLAY_INTERVAL_MS } from './ui/overlay.js';
+import { SplitView } from './ui/split-view.js';
 
 /** Clip shipped with the repo so benchmarks are reproducible. See tools/. */
 const DEFAULT_MODEL = '/models/aethersr-c16d2.json';
@@ -32,6 +36,13 @@ const upscalerSelect = requireElement('upscaler', HTMLSelectElement);
 const runtimeState = requireElement('runtime-state', HTMLElement);
 const resetButton = requireElement('reset', HTMLButtonElement);
 const exportButton = requireElement('export', HTMLButtonElement);
+const viewport = requireElement('viewport', HTMLElement);
+const viewer = requireElement('viewer', HTMLElement);
+const zoomSelect = requireElement('zoom', HTMLSelectElement);
+const compareToggle = requireElement('compare', HTMLInputElement);
+const stabiliseToggle = requireElement('stabilise', HTMLInputElement);
+const playButton = requireElement('play', HTMLButtonElement);
+const detailsButton = requireElement('details', HTMLButtonElement);
 
 /**
  * True once the GPU device has failed unrecoverably.
@@ -96,7 +107,9 @@ async function loadClip(url: string): Promise<void> {
 
 function main(gpu: GpuContext): void {
   const overlay = new DiagnosticOverlay(gpu);
-  stage.append(overlay.element);
+  overlay.element.hidden = true;
+  const hud = new TelemetryHud();
+  stage.append(overlay.element, hud.element);
 
   const params = new URLSearchParams(location.search);
   const requestedMode = params.get('mode');
@@ -137,6 +150,53 @@ function main(gpu: GpuContext): void {
   let neuralInstance: NeuralUpscaler | null = null;
   const diagnosticLoad: RuntimeLoad = { passes: 0, frames: 0 };
   const loadEnabled = import.meta.env.DEV && params.get('runtime-bench') === '1';
+
+  // Benchmark runs time one upscaler; the second draw would share their GPU.
+  compareToggle.checked = !loadEnabled && params.get('compare') !== 'off';
+  stabiliseToggle.checked = !loadEnabled && params.get('stabilise') !== 'off';
+  stabiliseToggle.disabled = loadEnabled;
+  const referenceFilter = params.get('filter') === 'bilinear' ? 'bilinear' : 'catmull-rom';
+  const split = new SplitView(viewport, viewer, referenceFilter === 'bilinear' ? 'Bilinear' : 'Catmull-Rom');
+  const referenceTarget = new CanvasTarget(split.reference);
+  let compare: CompareUpscaler | null = null;
+  let sampledUpscaler = '';
+
+  function updateSplit(): void {
+    if (compare) compare.enabled = compareToggle.checked;
+    split.setVisible(compareToggle.checked && pipeline.currentUpscaler.neural);
+  }
+
+  driver.onConfigure = (config) => split.setOutputSize(config.target);
+  driver.onSample = (sample) => {
+    if (sample.upscalerId !== sampledUpscaler) hud.clear();
+    sampledUpscaler = sample.upscalerId;
+    hud.push(sample.ms);
+  };
+  compareToggle.addEventListener('change', updateSplit);
+  stabiliseToggle.addEventListener('change', () => {
+    if (neuralInstance) neuralInstance.stabilise = stabiliseToggle.checked;
+    // The trailing timing window would otherwise mix both configurations.
+    driver.resetMeasurements();
+    hud.clear();
+  });
+  zoomSelect.addEventListener('change', () =>
+    split.setZoom(zoomSelect.value === 'fit' ? null : Number(zoomSelect.value)));
+  detailsButton.addEventListener('click', () => {
+    overlay.element.hidden = !overlay.element.hidden;
+    detailsButton.setAttribute('aria-pressed', String(!overlay.element.hidden));
+  });
+  playButton.addEventListener('click', () => {
+    if (video.paused) void video.play();
+    else video.pause();
+  });
+  for (const event of ['play', 'pause']) {
+    video.addEventListener(event, () => {
+      playButton.textContent = video.paused ? 'play' : 'pause';
+      // While comparison is off the reference canvas holds an old frame, and a
+      // paused video delivers no new one to replace it.
+      compareToggle.disabled = video.paused && !compareToggle.checked;
+    });
+  }
   const neural = (): NeuralUpscaler | null =>
     pipeline.currentUpscaler.neural ? neuralInstance : null;
   let modelState: 'pending' | 'ready' | 'unavailable' = 'pending';
@@ -147,6 +207,7 @@ function main(gpu: GpuContext): void {
     upscalerSelect.value = state.mode;
     const label = `${state.mode} · ${state.tier} · ${state.state}`;
     if (runtimeState.textContent !== label) runtimeState.textContent = label;
+    updateSplit();
     if (gpuFatal) return;
     if (state.state === 'failed') {
       gpuFatal = true;
@@ -177,8 +238,14 @@ function main(gpu: GpuContext): void {
       const wrapper = loadEnabled ? (await import('./bench/runtime-load.js')).LoadedUpscaler : null;
       modelState = 'ready';
       driver.setNeuralFactory(() => {
-        neuralInstance = new NeuralUpscaler(model, { passDiagnostics: !loadEnabled });
-        return wrapper ? new wrapper(neuralInstance, diagnosticLoad) : neuralInstance;
+        neuralInstance = new NeuralUpscaler(model, { passDiagnostics: !loadEnabled, temporal: !loadEnabled });
+        neuralInstance.stabilise = stabiliseToggle.checked;
+        compare = new CompareUpscaler(
+          wrapper ? new wrapper(neuralInstance, diagnosticLoad) : neuralInstance,
+          new BaselineScaler(referenceFilter),
+          referenceTarget,
+        );
+        return compare;
       });
     })
     .catch((err: unknown) => {
@@ -251,7 +318,7 @@ function main(gpu: GpuContext): void {
       gpu,
       pipeline.stats(performance.now()),
       activeClip,
-      neural()?.resolvedPrecision ?? null,
+      neural(),
       driver.snapshot(),
     );
     const json = JSON.stringify(payload, null, 2);
@@ -323,6 +390,7 @@ function main(gpu: GpuContext): void {
   window.setInterval(() => {
     const stats = pipeline.stats(performance.now());
     overlay.update(stats);
+    hud.update(stats, neural()?.resolvedPrecision ?? null);
     if (!gpuFatal && pipeline.error) driver.fail(`frame loop stopped: ${describeError(pipeline.error)}`);
   }, OVERLAY_INTERVAL_MS);
 
@@ -345,7 +413,7 @@ function benchmarkRecord(
   gpu: GpuContext,
   stats: PipelineStats,
   clip: string,
-  neuralPrecision: 'f16' | 'fp32' | null,
+  neural: NeuralUpscaler | null,
   runtime?: ReturnType<RuntimeDriver['snapshot']>,
 ): unknown {
   return {
@@ -392,7 +460,8 @@ function benchmarkRecord(
       // `upscalerId` is identical in both precisions and `adapterFeatures`
       // reports the adapter's capability, not what the stage used, so without
       // this an fp32 run is indistinguishable from an f16 one at 1.4x the cost.
-      neuralPrecision,
+      neuralPrecision: neural?.resolvedPrecision ?? null,
+      temporalStabilisation: neural?.stabilise ?? null,
       upscaler: stats.upscalerId,
       neural: stats.neural,
       source: stats.sourceSize,

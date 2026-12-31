@@ -4,14 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="data:," />
-    <title>AetherVSR — M9</title>
+    <title>AetherVSR</title>
     <link rel="stylesheet" href="/src/ui/harness.css" />
   </head>
   <body>
     <header class="bar">
       <span class="brand">AetherVSR</span>
-      <span class="milestone">Milestone 9</span>
-      <span id="runtime-state" class="milestone">auto · baseline · loading</span>
       <label class="control">
         clip
         <input id="file" type="file" accept="video/*" />
@@ -24,18 +22,42 @@
           <option value="baseline">Baseline</option>
         </select>
       </label>
+      <label class="control">
+        zoom
+        <select id="zoom">
+          <option value="fit" selected>Fit</option>
+          <option value="1">100%</option>
+          <option value="2">200%</option>
+          <option value="4">400%</option>
+        </select>
+      </label>
+      <label class="control">
+        <input id="compare" type="checkbox" checked />
+        before/after
+      </label>
+      <label class="control">
+        <input id="stabilise" type="checkbox" checked />
+        stabilise
+      </label>
+      <button id="play" type="button">pause</button>
+      <button id="details" type="button" aria-pressed="false">details</button>
       <button id="reset" type="button">reset stats</button>
       <button id="export" type="button">copy benchmark JSON</button>
+      <span id="runtime-state" class="runtime-state">auto · baseline · loading</span>
     </header>
 
     <main id="stage" class="stage">
-      <canvas id="output"></canvas>
+      <div id="viewport" class="viewport">
+        <div id="viewer" class="viewer">
+          <canvas id="output"></canvas>
+        </div>
+      </div>
       <p id="status" class="status">Loading…</p>
     </main>
 
     <!--
       The source element is never displayed. It is a decode target only; every
-      pixel the user sees comes out of the WebGPU canvas above.
+      pixel the user sees comes out of the WebGPU canvases above.
     -->
     <video id="source" muted loop playsinline preload="auto"></video>
 
