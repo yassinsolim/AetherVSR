@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join, relative, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const BUILD = '.cache/m12/stage-golden-app';
 const MODEL_BYTES = 'd76fae7a295cdcdaecb44e39f8c87ff68a59ca1e07fc7cfc347d252d3cad358a';
@@ -35,7 +35,7 @@ export function validateGoldenEvidence(value, modelSha = MODEL_FILE_SHA) {
   return true;
 }
 export async function runGolden(directory = '.cache/m12/stage-golden-01') {
-  const output = resolve(ROOT, directory); assert(output.startsWith(resolve(ROOT, '.cache/m12') + '/') || output.startsWith(resolve(ROOT, '.cache/m12.1') + '/')); assert(!existsSync(output));
+  const output = resolve(ROOT, directory); assert(output.startsWith(resolve(ROOT, '.cache/m12') + sep) || output.startsWith(resolve(ROOT, '.cache/m12.1') + sep)); assert(!existsSync(output));
   assert.equal(git(['status', '--porcelain', '--untracked-files=normal']), '');
   const { buildDesktop } = await import('../../apps/desktop/build.mjs');
   const built = await buildDesktop({ diagnostic: true, stageGolden: true, outdir: BUILD, renderer: 'apps/desktop/stage-golden.ts' });

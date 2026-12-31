@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'dist-desktop/**', 'release-desktop/**', 'node_modules/**', 'public/**', 'tools/**', '.cache/**'] },
+  { ignores: ['dist/**', 'dist-desktop/**', 'dist-extension/**', 'dist-extension-test/**', 'release-desktop/**', 'node_modules/**', 'public/**', 'tools/**', '.cache/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked,
   {

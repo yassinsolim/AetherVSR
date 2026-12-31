@@ -33,11 +33,13 @@ describe('watchDeviceFailures', () => {
     const callback = vi.fn();
     const unsubscribe = watchDeviceFailures(device, callback);
     target.dispatchEvent(Object.assign(new Event('uncapturederror'), { error: new ValidationError('bad binding') }));
+    target.dispatchEvent(Object.assign(new Event('uncapturederror'), { error: { message: 'out of memory' } }));
     target.dispatchEvent(new Event('uncapturederror'));
     lose({ reason: 'unknown', message: 'device unavailable' });
     await device.lost;
     expect(callback.mock.calls).toEqual([
       ['WebGPU validation error: bad binding'],
+      ['WebGPU uncaptured error: out of memory'],
       ['WebGPU uncaptured error (see console)'],
       ['WebGPU device lost (unknown): device unavailable'],
     ]);
