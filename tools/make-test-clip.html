@@ -191,7 +191,7 @@
         const total = FPS * SECONDS;
         const interval = 1000 / FPS;
         let frame = 0;
-        let missed = 0;
+        let late = 0;
         recorder.start();
         const start = performance.now();
         await new Promise((resolve) => {
@@ -215,7 +215,9 @@
             if (frame < due) {
               drawFrame(frame++);
               track.requestFrame();
-              if (frame < due) missed += due - frame;
+              // A frame that is behind stays behind on every later paint, so
+              // the slip is its largest value, not the sum over paints.
+              late = Math.max(late, due - frame);
             }
             log.textContent = `recording ${frame}/${total}`;
             if (frame >= total) {
@@ -229,9 +231,9 @@
         recorder.stop();
         const blob = await done;
         const cadence =
-          missed === 0
+          late === 0
             ? 'cadence clean'
-            : `WARNING: ${missed} frame slot(s) missed — the display could not keep up with ${FPS} fps; discard this clip`;
+            : `WARNING: fell ${late} frame slot(s) behind — the display could not keep up with ${FPS} fps; discard this clip`;
         log.textContent = `done: ${mimeType}, ${(blob.size / 1e6).toFixed(2)} MB, ${frame} frames, ${SECONDS}s @ ${FPS}fps — ${cadence}`;
         return blob;
       }

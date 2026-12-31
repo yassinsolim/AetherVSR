@@ -88,6 +88,8 @@ def main() -> int:
         has_pb = (types.get("P", 0) + types.get("B", 0)) > 0
         temporal_seqs += bool(has_pb)
         intra_only_seqs += (not has_pb)
+    if not meta["encodeEvidence"]:
+        failures.append("no encode evidence: GOP structure and CRF were not checked")
     if want_temporal and temporal_seqs != len(meta["encodeEvidence"]):
         failures.append(f"gop requested but {intra_only_seqs} sequences are intra-only")
     if not want_temporal and temporal_seqs != 0:

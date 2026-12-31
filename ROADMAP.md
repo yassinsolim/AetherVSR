@@ -611,6 +611,7 @@ model change or Phase3 is authorized by this partial result.
 ## Beyond
 
 Explicitly out of scope until the above are done, listed so they are not
-mistaken for near-term plans: compression-artefact removal, temporal
-super-resolution using previous frames, frame interpolation, Core ML / ANE,
-and native integration beyond the explicitly authorized local-playback phase.
+mistaken for near-term plans: a compression-artefact removal model, neural temporal
+super-resolution beyond the optional accumulation pass (ADR-0063), frame
+interpolation, Core ML / ANE, and native integration beyond the explicitly
+authorized local-playback phase.

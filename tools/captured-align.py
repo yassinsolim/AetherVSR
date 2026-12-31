@@ -79,6 +79,7 @@ def main() -> int:
         root = os.path.join(args.root, "clips", cid)
         mdir, ddir = os.path.join(root, "master"), os.path.join(root, "decoded", args.condition)
         if not os.path.isdir(ddir):
+            failures.append((cid, [f"no decoded frames for {args.condition}"]))
             continue
         names = sorted(os.listdir(mdir))
         masters = [luma(os.path.join(mdir, n)) for n in names]
@@ -146,13 +147,13 @@ def main() -> int:
         )
 
     report["failures"] = [{"clip": c, "problems": p} for c, p in failures]
-    report["allClipsAligned"] = not failures
+    report["allClipsAligned"] = bool(report["clips"]) and not failures
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1)
     print(f"\n{len(report['clips'])} clips checked, {len(failures)} with problems", file=sys.stderr)
     print(f"wrote {args.out}", file=sys.stderr)
-    return 0
+    return 0 if report["clips"] else 1
 
 
 if __name__ == "__main__":
