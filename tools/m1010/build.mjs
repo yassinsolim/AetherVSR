@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, cpSync } from 'node:fs';
 import { resolve, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { ROOT, sha256 } from '../m10-fixtures.mjs';
@@ -50,4 +51,4 @@ export async function buildPlayer(outdir = '.cache/m1010/extension', mediaFixtur
   return { directory: relative(ROOT, directory), provenance };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === new URL(import.meta.url).pathname) console.log(JSON.stringify(await buildPlayer(process.argv[2]), null, 2));
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) console.log(JSON.stringify(await buildPlayer(process.argv[2]), null, 2));
