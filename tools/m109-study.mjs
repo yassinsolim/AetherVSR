@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, resolve, dirname, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 import { createServer } from 'vite';
@@ -876,7 +877,7 @@ export function exportEvidence(destination = null) {
   return report;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === new URL(import.meta.url).pathname) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   assert([3, 4].includes(process.argv.length), 'Usage: node tools/m109-study.mjs .cache/m109/study-02 [.cache/m109/study-01.json]');
   const report = await runStudy(process.argv[2], process.argv[3]);
   console.log(JSON.stringify({ saved: `${process.argv[2]}.json`, error: report.error ?? null, common: report.results.common?.stopped, costs: report.costs }));

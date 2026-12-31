@@ -9,6 +9,7 @@ import { CanvasTarget } from './core/present/canvas-target.js';
 import { BaselineScaler, UPSCALER_OPTIONAL_FEATURES } from './core/upscale/baseline-scaler.js';
 import { CompareUpscaler } from './core/upscale/compare-upscaler.js';
 import { NeuralUpscaler, NEURAL_OPTIONAL_FEATURES } from './core/upscale/neural-upscaler.js';
+import { neuralStorageLimit } from './core/upscale/neural-limits.js';
 import type { RuntimeMode, RuntimeSnapshot } from './core/upscale/runtime-controller.js';
 import { loadModel } from './core/neural/model.js';
 import { RuntimeDriver } from './runtime.js';
@@ -219,8 +220,8 @@ function main(gpu: GpuContext): void {
       ? `neural model unavailable (${modelError}); using Catmull-Rom baseline`
       : state.mode !== 'baseline' && modelState === 'pending'
         ? 'neural model loading; using Catmull-Rom baseline'
-        : state.state === 'unavailable' && gpu.capabilities.timestampQuery
-          ? 'collecting source cadence; using Catmull-Rom baseline'
+        : state.state === 'unavailable'
+          ? `${state.reason}; using Catmull-Rom baseline`
           : state.reason;
     if (reason === lastRuntimeReason) return;
     lastRuntimeReason = reason;
@@ -246,7 +247,8 @@ function main(gpu: GpuContext): void {
           referenceTarget,
         );
         return compare;
-      });
+      }, source => neuralStorageLimit(source, model.features, gpu.device.features.has('shader-f16'),
+        gpu.capabilities.reportedLimits));
     })
     .catch((err: unknown) => {
       modelState = 'unavailable';
