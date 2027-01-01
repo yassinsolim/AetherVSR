@@ -35,7 +35,7 @@ function budgetRow(stats: PipelineStats): string {
   try {
     const overlay = new DiagnosticOverlay(gpu);
     overlay.update(stats);
-    const cells = (overlay.element as unknown as FakeElement).children[0]!.children as unknown as FakeElement[];
+    const cells = (overlay.element as unknown as FakeElement).children[0]!.children;
     for (let i = 0; i < cells.length; i += 2) {
       if (cells[i]!.textContent === '60hz budget') return cells[i + 1]!.textContent;
     }

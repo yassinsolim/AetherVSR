@@ -5,14 +5,14 @@ import type { EncodeContext, Upscaler, UpscalerConfig } from '../src/core/types.
 
 /** The double-draw wrapper is pure control flow; a stub for each call suffices. */
 function recorder(id: string) {
-  const calls: { configure: UpscalerConfig[]; encode: EncodeContext[] } = {
-    configure: [], encode: [],
+  const calls: { configure: UpscalerConfig[]; encode: EncodeContext[]; destroyed: number } = {
+    configure: [], encode: [], destroyed: 0,
   };
   const stage: Upscaler = {
     id, label: id, scaleFactor: 2, neural: false,
-    configure: vi.fn((config) => calls.configure.push(config)),
-    encode: vi.fn((context) => calls.encode.push(context)),
-    destroy: vi.fn(),
+    configure: vi.fn((config: UpscalerConfig) => { calls.configure.push(config); }),
+    encode: vi.fn((context: EncodeContext) => { calls.encode.push(context); }),
+    destroy: vi.fn(() => { calls.destroyed += 1; }),
   };
   return { stage, calls };
 }
@@ -24,7 +24,7 @@ describe('CompareUpscaler', () => {
     target: { width: 2560, height: 1440 },
     targetFormat: 'bgra8unorm' as GPUTextureFormat,
     sourceKind: 'external' as const,
-  } as UpscalerConfig;
+  } satisfies UpscalerConfig;
   const baseContext = { encoder: {} as GPUCommandEncoder, frame: { kind: 'external', texture: {} },
     target: {} as GPUTextureView, timing: null } as EncodeContext;
 
@@ -66,7 +66,7 @@ describe('CompareUpscaler', () => {
     expect(reference.calls.encode).toEqual([]);
 
     compare.destroy();
-    expect(inner.stage.destroy).toHaveBeenCalledOnce();
-    expect(reference.stage.destroy).toHaveBeenCalledOnce();
+    expect(inner.calls.destroyed).toBe(1);
+    expect(reference.calls.destroyed).toBe(1);
   });
 });
