@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { evaluateAgainstReference } from '../src/bench/quality-bench.js';
+import { evaluateAgainstReference, evaluateScalers } from '../src/bench/quality-bench.js';
 import type { Upscaler } from '../src/core/types.js';
 
 const SIZE = 16;
@@ -83,5 +83,13 @@ describe('evaluateAgainstReference', () => {
       .rejects.toThrow('no weights');
     expect([...live]).toEqual([]);
     expect(scopes).toEqual([]);
+  });
+
+  it('exposes evaluateScalers with the default reference size and passes extra scalers through', async () => {
+    const { device, live } = fakeDevice();
+    const scores = await evaluateScalers(device, ['bilinear']);
+    // Default high-resolution size 2560x1440 downsampled to 1280x720.
+    expect(scores.map((row) => row.label)).toEqual(['baseline-bilinear', 'control-nearest']);
+    expect([...live]).toEqual([]);
   });
 });
