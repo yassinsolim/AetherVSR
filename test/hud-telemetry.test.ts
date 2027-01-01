@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TelemetryHud } from '../src/ui/hud.js';
-import type { FrameClockKind } from '../src/core/acquisition/video-source.js';
-import type { FrameTextureKind } from '../src/core/types.js';
 import type { PipelineStats } from '../src/core/pipeline.js';
 
 /**
@@ -40,7 +38,7 @@ const sharedContext = new Fake2dContext();
 
 function statsWith(gpuPassMs: PipelineStats['gpuPassMs']): PipelineStats {
   return {
-    running: true, clock: 'rvfc' as FrameClockKind, importPath: 'external' as FrameTextureKind,
+    running: true, clock: 'rvfc' as const, importPath: 'external' as const,
     upscalerId: 'baseline-catmull-rom',
     upscalerLabel: 'Catmull-Rom', neural: false,
     sourceSize: { width: 1280, height: 720 }, targetSize: { width: 2560, height: 1440 }, scaleFactor: 2,
@@ -50,7 +48,7 @@ function statsWith(gpuPassMs: PipelineStats['gpuPassMs']): PipelineStats {
     gpuPassMs,
     callbackLatencyMs: { mean: 1, p50: 1, p95: 1, max: 1, samples: 60 },
     decodeLatencyMs: null,
-  } as unknown as PipelineStats;
+  };
 }
 
 function textOf(hud: TelemetryHud): string {
