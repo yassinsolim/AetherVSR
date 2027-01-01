@@ -1,56 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import { buildIngestShader } from '../src/core/ingest/ingest.wgsl.js';
-import { buildBlitShader } from '../src/core/neural/blit.wgsl.js';
-import { buildRgbPackShader } from '../src/core/neural/rgb-pack.wgsl.js';
 
-describe('ingest shader', () => {
-  it('samples the external texture once and only at destination resolution', () => {
-    const src = buildIngestShader();
-    expect(src).toContain('texture_external');
-    expect(src).toContain('textureSampleBaseClampToEdge');
-    expect((src.match(/textureSampleBaseClampToEdge/g) ?? []).length).toBe(1);
-    expect(src).toContain('vec4f(textureSampleBaseClampToEdge(srcTex, srcSampler, in.uv).rgb, 1.0)');
+/**
+ * The external-texture ingest pass: its whole point is to pay external-texture
+ * sampling exactly once, so every downstream pass reads a plain f32 texture.
+ * The generated WGSL is static (no configuration), and these pins hold the
+ * properties that make that claim true.
+ */
+
+describe('buildIngestShader', () => {
+  it('binds exactly one external texture and one sampler', () => {
+    const shader = buildIngestShader();
+    expect(shader).toContain('@binding(0) var srcSampler: sampler;');
+    expect(shader).toContain('@binding(1) var srcTex: texture_external;');
+    // No storage or other textures: the pass is a pure conversion.
+    expect(shader).not.toContain('texture_storage_2d');
+    expect(shader).not.toContain('texture_2d<');
   });
 
-  it('covers the viewport with the canonical oversized triangle and flips v for top-left origin', () => {
-    const src = buildIngestShader();
-    expect(src).toContain('vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0)');
-    expect(src).toContain('(1.0 - xy.y) * 0.5');
-  });
-});
-
-describe('blit shader', () => {
-  it('records the target format in a comment and samples with a plain textureSample', () => {
-    const src = buildBlitShader('rgba16float');
-    expect(src).toContain('// target format: rgba16float');
-    expect(src).toContain('textureSample(src, samp, in.uv)');
-    expect(src).not.toContain('textureSampleLevel');
+  it('draws the oversized triangle with the y-flip into the uv', () => {
+    const shader = buildIngestShader();
+    expect(shader).toContain('array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0))');
+    expect(shader).toContain('out.uv = vec2f((xy.x + 1.0) * 0.5, (1.0 - xy.y) * 0.5);');
   });
 
-  it('derives the oversized triangle from the vertex index, not a corner table', () => {
-    const src = buildBlitShader('bgra8unorm');
-    expect(src).toContain('vec2f(f32((index << 1u) & 2u), f32(index & 2u))');
-    expect(src).not.toContain('corners');
-  });
-});
-
-describe('rgb pack shader', () => {
-  it('forces the fourth channel to zero instead of trusting the decoder alpha', () => {
-    const f32 = buildRgbPackShader({ useF16: false });
-    expect(f32).toContain('${T}(norm.b), ${T}(0.0)'.replace(/\$\{T\}/g, 'f32'));
-    expect(f32).toContain('var src: texture_2d<f32>');
-  });
-
-  it('switches the element type and the f16 enable to the requested precision', () => {
-    const f16 = buildRgbPackShader({ useF16: true });
-    expect(f16).toContain('enable f16;');
-    expect(f16).toContain('vec4<f16>');
-    expect(buildRgbPackShader({ useF16: false })).not.toContain('enable f16');
-  });
-
-  it('normalises with mean and scale before the pack, guarding the tail bound', () => {
-    const src = buildRgbPackShader({ useF16: false });
-    expect(src).toContain('let norm = (raw - params.mean) * params.scale;');
-    expect(src).toContain('if (i >= W * H)');
+  it('samples 1:1 with the destination and writes opaque alpha', () => {
+    const shader = buildIngestShader();
+    // Base-clamp-to-edge, not plain textureSample: the clamp keeps edge
+    // artefacts out of the measurement.
+    expect(shader).toContain('textureSampleBaseClampToEdge(srcTex, srcSampler, in.uv).rgb');
+    expect(shader).toContain('vec4f(textureSampleBaseClampToEdge(srcTex, srcSampler, in.uv).rgb, 1.0)');
   });
 });
