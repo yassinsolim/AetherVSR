@@ -32,7 +32,7 @@ describe('CaseScope', () => {
     device.popErrorScope = vi.fn(() => {
       pops++;
       return pops === 1 ? Promise.reject(new Error('device lost')) : Promise.resolve(null);
-    }) as typeof device.popErrorScope;
+    });
     const scope = new CaseScope(device);
     scope.pushErrorScope('validation');
     scope.pushErrorScope('validation');
@@ -45,7 +45,7 @@ describe('withCaseScope', () => {
   it('releases everything even when the body throws, and rethrows the case error', async () => {
     const device = fakeDevice();
     const boom = new Error('shader builder rejected the case');
-    await expect(withCaseScope(device, async (scope) => {
+    await expect(withCaseScope(device, (scope) => {
       scope.own({ destroy: () => device.order.push('destroy') });
       scope.pushErrorScope('validation');
       throw boom;
