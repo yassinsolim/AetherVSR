@@ -107,9 +107,10 @@ describe('verifyGolden comparison semantics', () => {
   });
 
   it('rejects a truncated reference with an infinite maximum error', async () => {
-    const truncated = { ...golden, stages: { ...golden.stages, stem: golden.stages.stem.slice(0, 4) } } as typeof golden;
+    const truncated = { ...golden, stages: { ...golden.stages, stem: golden.stages.stem!.slice(0, 4) } } as typeof golden;
     const result = await verifyGolden(device, model, truncated, false, 0.001, false);
     const stem = result.stages.find(stage => stage.stage === 'stem');
+    expect(stem).toBeDefined();
     expect(stem).toMatchObject({ maxAbsError: Number.POSITIVE_INFINITY, meanAbsError: Number.POSITIVE_INFINITY, elements: 0, passed: false });
   });
 });
